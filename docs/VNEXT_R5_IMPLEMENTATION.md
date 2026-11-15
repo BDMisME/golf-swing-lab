@@ -1,6 +1,6 @@
 # Golf Swing Lab vNext / R5 實作與驗證
 
-2026-11-15 · 實作基準 `62f47df` · [改版計畫](VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md)
+2026-11-16 · 續作基準 `02e3bab` · [改版計畫](VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md)
 
 ## 已實作
 
@@ -14,22 +14,21 @@
 
 ## 本機啟用與升級
 
-1. 以 `uv sync --locked` 取得新增的原片解碼相依。Web 端用 `npm --prefix apps/web ci` 安裝依賴。
-2. 對目標 DB 執行 `uv run alembic -c apps/api/alembic.ini upgrade head`。新版 migration 分別新增可撤銷工作階段、Tracer 匯出快照及 RQ 派工紀錄。
+1. 以 `uv sync --locked` 取得原片解碼相依。Web 端使用 Node.js 22.12 以上的 22.x 或 24.x，執行 `npm --prefix apps/web ci` 安裝依賴。
+2. 對目標 DB 執行 `uv run alembic -c apps/api/alembic.ini upgrade head`。目前 head 為 `0009_proxy_frame_map`。既有的代理影片在下一次重建代理時取得原片 PTS 對照。舊 Tracer 匯出保留原先的下載行為。
 3. 同時更新 Web、API 與 Worker。瀏覽器升級後需重新登入。Next.js 以 `API_UPSTREAM_URL` 指定只供伺服器存取的 FastAPI 位址，預設本機 `http://127.0.0.1:28000`。Compose 生產版使用服務網路位址，對外提供 HTTPS Web 並配置 `APP_BASE_URL`、獨立密鑰及儲存憑證。
 4. 要試用桿頭引導，設定 `ENABLE_TRACER_ASSIST=true` 並重新啟動 API。原片載入後，進 Studio 選取引導點、檢視候選，再採用修訂。此功能預設關閉。
-5. 生產環境關閉本機匯入與 Golden Set 標註，關閉 inline worker。資料庫的待派工紀錄由 Worker 補派。生產版上線前，輪替用於舊 Bearer 的登入密鑰並同步部署，避免把新 Cookie 登出等同於舊 Bearer 作廢。
+5. 生產環境關閉本機匯入、Golden Set 標註和 inline worker。Compose 指定隨程式附帶的 MediaPipe，待 API 確認資料庫、Redis 和 MinIO 就緒後啟動 Web 與 Worker。API 和 Worker 映像預設使用 CPU 版 PyTorch。使用 GPU 的建置可明確傳入 `UV_TORCH_BACKEND`。資料庫的待派工紀錄由 Worker 補派。生產版上線前，輪替用於舊 Bearer 的登入密鑰並同步部署。
 
 版本回退先排空工作，保留新 migration 與資料。回退 Web 時須選用支援同來源 Cookie 的版本，半自動功能可直接關閉。已接受的軌跡與匯出可按既有流程讀取。舊瀏覽器工作階段需要重新登入。生產環境持續維持資料與媒體授權限制。
 
-## 驗證與未關閉項目
+## 本輪補強與驗證邊界
 
-- 單元、SQLite 與 PostgreSQL／Redis 整合回歸見 [測試報告](TEST_REPORT.md)。同來源 HTTP smoke 走已建置的 Next.js 與 FastAPI，驗證登入、Cookie、上傳、原片 Range、場次刪除與登出，使用合成短片及隔離儲存。
-- PostgreSQL migration 往返與 Redis 補派有實際容器證據。MinIO 的 Docker Hub 及 Quay 映像拉取遭拒，本輪的媒體整合使用暫存 Local Storage。完整 MinIO／Compose 流程仍待環境可用後補測。
-- 尚未驗證 iPhone Safari 實機、10／30 分鐘斷線續傳、雙球同步 P95、更新後的原生 WebKit 24 組像素驗收，及高速 iPhone 原片／雙標註盲測。合成 240 fps 影格測試涵蓋時間碼與解碼，無法代表真實追蹤準確率。
-- P0 目前涵蓋提交後未派送的補派及原子領取。運算中強制終止的完整復原矩陣、帳號總容量配額、物件保留週期與雲端回收驗證仍待下一輪。新增服務是漸進拆分，仍有共用播放控制與原片、代理片逐格對照的後續工作。
-- CI 已同步 OpenAPI 與產生的 TypeScript，檢查既有 HTTP 操作及成功狀態是否移除。更細的回應欄位相容性仍須擴充。
+- P0 每帳號預設保留 64 GiB 原片容量，包含未完成上傳。未完成或驗證失敗的上傳滿 24 小時進入回收。一般和新版 Tracer 匯出按帳號保存設定回收，原片與 Studio 修訂仍由場次管理。Worker 僅在 RQ 確認終止，或工作已超過逾時加安全區間且 Redis 無紀錄時，嘗試取得 PostgreSQL 工作鎖並補派。已在開發 Compose 的 PostgreSQL、Redis、MinIO 服務實測匯出程序中斷與到期回收。
+- P1 新代理產生時把轉碼器實際選取的輸入影格 PTS 存成對照檔。單球頁能以對照檔將播放位置帶進 Studio。缺少對照的舊檔直接開啟 Studio，精準編修仍依原片時間表與可用的畫面尺寸。拆出上傳路由、比較型別、姿勢比較契約與改善建議、事件資料型別、Tracer 回應及候選區間計算。CI 重新產生 OpenAPI 與 TypeScript，並檢查既有成功狀態及具名回應欄位。
+- P2 評估器按拍攝層列出正／負片、可見覆蓋、錯畫、P50／P90 像素誤差，以及人工與輔助模式的成對耗時。合成高速案例用於確認解碼及時間映射。實拍精度與省時幅度需獨立雙人標註及計時。
+- [測試報告](TEST_REPORT.md) 記錄開發與生產 Compose 本機驗證、實際 macOS WKWebView 與各項狀態。完整故障與併發次數矩陣、全旋轉與來源切換矩陣、iPhone 實機長片及五人驗收、對外 HTTPS 環境與日誌仍須驗證。原有專業比較播放器的播放控制可以繼續分批抽離。
 
 ## 盲測輸入
 
-使用 `uv run python scripts/evaluate_vnext_tracer_blind.py truth.json predictions.json --mode assisted` 產生分層統計。真值指定 `split=holdout`，各片段列出 `id`、`target`、`capture_group`、`source_sha256`、正立畫面尺寸、雙人標註 ID 與 `annotation_status=adjudicated`。逐幀填原片 `source_pts_us`、`visibility`，可見時填 `x_norm` 與 `y_norm`。預測清單包含同一片段及來源雜湊，點位照原始 provenance。腳本輸出統計，驗收結果仍須按 Roadmap 樣本與門檻獨立審核。
+使用 `uv run python scripts/evaluate_vnext_tracer_blind.py truth.json predictions.json --mode assisted` 產生分層統計。真值指定 `split=holdout`，各片段列出 `id`、`target`、`capture_group`、`source_sha256`、正立畫面尺寸、雙人標註 ID 與 `annotation_status=adjudicated`。逐幀填原片 `source_pts_us`、`visibility`，可見時填 `x_norm` 與 `y_norm`。預測清單包含同一片段及來源雜湊，點位照原始 provenance。輔助流程的成對計時以 `manual_seconds`、`guided_seconds` 記錄。腳本輸出統計，驗收結果仍須按 Roadmap 樣本與門檻獨立審核。

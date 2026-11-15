@@ -19,7 +19,7 @@ import { SwingComparisonPlayer } from "@/components/SwingComparisonPlayer";
  * 畫布計算 videoAspect、offsetX、offsetY，透過 toX 與 toY 進行 Letterbox 視訊真實畫面投影；
  * 支援 PGA 鉛線 (Tush Line) 姿態檢核與 bufferBefore (swing.start_ms - bufferBefore) 時間窗口邊界保護。
  */
-import { stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
+import { originalPtsAt, stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
 
 export default function SwingDetailPage() {
   const params = useParams<{ id: string }>();
@@ -489,7 +489,16 @@ export default function SwingDetailPage() {
             <span>👥 專業揮桿對照模式 (Comparison Mode)</span>
           </button>
           <Link
-            href={`/tracer-studio/seg_${swing.id}?pts=${Math.round(currentMs * 1000)}`}
+            href={`/tracer-studio/seg_${swing.id}`}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              const time = requestedTime.current ?? presentedTime.current ?? videoRef.current?.currentTime;
+              const sourcePts = time === undefined ? null : originalPtsAt(timeline, time);
+              if (sourcePts !== null) {
+                event.preventDefault();
+                router.push(`/tracer-studio/seg_${swing.id}?pts=${sourcePts}`);
+              }
+            }}
             data-testid="btn-open-tracer-studio"
             className="flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-bold bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white shadow-md transition"
           >

@@ -19,3 +19,11 @@ describe("原片影格步進", () => {
     expect(stepFrameTime({ ...timeline, clock: "unavailable" }, 0, 1)).toBeNull();
   });
 });
+
+it("只有轉碼有記錄的代理影格可傳入原片編修", async () => {
+  const { originalPtsAt } = await import("../media-clock");
+  const proxy = { ...timeline, source: "proxy" as const, original_pts_us: [420_000, null, 480_000] };
+  expect(originalPtsAt(proxy, 0.016667)).toBeNull();
+  expect(originalPtsAt(proxy, 0.039)).toBe(480_000);
+  expect(originalPtsAt(timeline, 0.039)).toBe(139_000);
+});

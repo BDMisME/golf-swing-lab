@@ -355,22 +355,29 @@ def run_tracer_analysis_job(
         initial_shot_rev = project.active_shot_revision
         initial_anchor_rev = project.active_anchor_revision
 
-        # 1. 執行 Swing Tracer
-        swing_summary_dict: dict[str, Any] = {}
+        swing_res = None
+        shot_res = None
         if run_swing:
-            if job is not None:
-                job.progress_pct = 35.0
-                job.stage_message = "正在執行 Swing Tracer 桿頭/桿身幾何追蹤..."
-                db.commit()
+            job.progress_pct = 35.0
+            job.stage_message = "正在執行桿頭與桿身影格分析"
+            db.commit()
+            swing_res = SwingTracerEngine(club_detector=club_detector).trace_segment(ctx)
+        if run_shot:
+            job.progress_pct = 70.0
+            job.stage_message = "正在檢查原片飛球初段"
+            db.commit()
+            shot_res = ShotTracerEngine(ball_detector=ball_detector).trace_segment(ctx)
 
-            swing_engine = SwingTracerEngine(club_detector=club_detector)
-            swing_res = swing_engine.trace_segment(ctx)
+        # 將雙軌與工作完成狀態放在同一次提交，避免復原前暴露部分修訂。
+        db.refresh(project, with_for_update=True)
+        swing_summary_dict: dict[str, Any] = {}
+        shot_summary_dict: dict[str, Any] = {}
+        if swing_res is not None:
             if swing_res.status == SwingTrackStatus.AUTO_TRACED:
                 swing_res.status = SwingTrackStatus.NEEDS_REVIEW
                 swing_res.quality_summary.status = SwingTrackStatus.NEEDS_REVIEW.value
                 swing_res.quality_summary.end_to_end_eligible = False
                 swing_res.quality_summary.rejection_reasons.append("gate_2_not_validated")
-            db.refresh(project, with_for_update=True)
             may_promote_swing = (
                 project.active_swing_revision == initial_swing_rev
                 and project.active_anchor_revision == initial_anchor_rev
@@ -405,18 +412,8 @@ def run_tracer_analysis_job(
             if may_promote_swing:
                 project.active_swing_revision = next_swing_rev
                 project.swing_status = swing_res.status.value
-            db.commit()
 
-        # 2. 執行 Shot Tracer
-        shot_summary_dict: dict[str, Any] = {}
-        if run_shot:
-            if job is not None:
-                job.progress_pct = 70.0
-                job.stage_message = "正在執行高解析度原片 Shot Tracer 飛球初段偵測與光流追蹤..."
-                db.commit()
-
-            shot_engine = ShotTracerEngine(ball_detector=ball_detector)
-            shot_res = shot_engine.trace_segment(ctx)
+        if shot_res is not None:
             if shot_res.mode in {ShotTrackMode.AUTO_OBSERVED, ShotTrackMode.AUTO_ASSISTED}:
                 shot_res.mode = ShotTrackMode.UNAVAILABLE
                 shot_res.quality_summary = TrackQualitySummary(
@@ -425,7 +422,6 @@ def run_tracer_analysis_job(
                     rejection_reasons=["gate_3_not_validated"], notes="高速素材與雙人標註尚未通過獨立驗證。",
                 )
                 shot_res.points = []
-            db.refresh(project, with_for_update=True)
             may_promote_shot = (
                 project.active_shot_revision == initial_shot_rev
                 and project.active_anchor_revision == initial_anchor_rev
@@ -460,7 +456,6 @@ def run_tracer_analysis_job(
             if may_promote_shot:
                 project.active_shot_revision = next_shot_rev
                 project.shot_mode = shot_res.mode.value
-            db.commit()
 
         # 更新專案與任務最終狀態
         if (
@@ -657,6 +652,7 @@ def run_tracer_export_job(export_id: str) -> dict[str, Any]:
                 storage.put_file(sidecar_key, local_sidecar, content_type="application/json")
 
                 exp_job.state = "completed"
+                exp_job.error_message = None
                 exp_job.mp4_storage_key = mp4_key
                 exp_job.sidecar_storage_key = sidecar_key
                 exp_job.mp4_sha256 = artifact.mp4_sha256

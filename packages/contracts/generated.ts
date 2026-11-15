@@ -1793,6 +1793,8 @@ export interface components {
             clock: "observed_pts" | "unavailable";
             /** Frame Pts Us */
             frame_pts_us: number[];
+            /** Original Pts Us */
+            original_pts_us?: (number | null)[];
             /** Playback Origin Pts Us */
             playback_origin_pts_us: number;
             /** Presentation Fps P50 */

@@ -217,6 +217,7 @@ def verify_actual_visual_pixel_parity(
     layout: OutputLayout,
     active_points: list[CanonicalTrackPoint],
     expect_artistic_dashed: bool = False,
+    encoded_baseline_bgr: np.ndarray | None = None,
 ) -> ActualVisualParityCheckpoint:
     """
     P0-2 & P0-B 真實像素級視覺一致性驗證 (`actual_visual_pixel_parity`)：
@@ -229,7 +230,11 @@ def verify_actual_visual_pixel_parity(
     5. HSV 色彩空間真實色系檢驗 (杜絕上下桿色彩顛倒冒充通過)
     6. 雙向虛線斷續特徵檢驗 (Canvas 與 MP4 均需測得 Dash 峰值與 Gap 谷底)
     """
-    base_bgr = layout_upright_frame_only(raw_upright_bgr, layout)
+    base_bgr = encoded_baseline_bgr
+    if base_bgr is None:
+        base_bgr = layout_upright_frame_only(raw_upright_bgr, layout)
+    if base_bgr.shape != exported_mp4_bgr.shape:
+        raise ValueError("基準影格與匯出影格尺寸不符")
     out_h, out_w = exported_mp4_bgr.shape[:2]
 
     if canvas_rgba.shape[:2] != (out_h, out_w):

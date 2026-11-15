@@ -35,7 +35,6 @@ from apps.api.schemas_tracer import (
     TracerAnalyzeRequest,
     TracerAssistRequest,
     TracerAssistResponse,
-    TracerAnchorRevisionResponse,
     TracerAnchorUpdateRequest,
     TracerExportCreateRequest,
     TracerExportResponse,
@@ -45,9 +44,11 @@ from apps.api.schemas_tracer import (
     TracerRecipeUpdateRequest,
     TracerTrackRevisionResponse,
 )
+from apps.api.services.media_retention import export_expiry, require_unexpired, visible_export_state
 from apps.api.services.jobs import dispatch_job, stage_dispatch
 from apps.api.services.tracer_assist import apply_assisted_tracking
 from apps.api.services.tracer_exports import snapshot_tracer_clip
+from apps.api.services.tracer_project_response import build_project_detail_response, build_track_revision_response
 from apps.worker.tracer_tasks import (
     ensure_tracer_model_registry,
     load_active_track_points,
@@ -63,7 +64,6 @@ from packages.analysis.tracer.edit_merge import (
 )
 from packages.analysis.tracer.fx_schema import (
     BUILTIN_RENDER_PRESETS,
-    RenderRecipeV1,
     get_preset_recipe,
 )
 from packages.analysis.tracer.reliability import recompute_track_quality_summary
@@ -96,145 +96,6 @@ def _get_owned_project(db: Session, project_id: str, current_user: User, *, lock
         raise APIError(404, "TRACER_PROJECT_NOT_FOUND", "找不到指定的 Tracer Studio 專案")
     verify_owner(db, current_user, project.owner_id, "tracer_project", project.id)
     return project
-
-
-def _build_track_revision_response(
-    db: Session,
-    project: TracerProject,
-    track_type: str,
-    revision: int,
-) -> TracerTrackRevisionResponse | None:
-    pts, summary, row = load_active_track_points(db, project.id, track_type, revision)
-    if row is None:
-        return None
-    return TracerTrackRevisionResponse(
-        id=row.id,
-        project_id=row.project_id,
-        track_type=row.track_type,
-        revision=row.revision,
-        parent_revision=row.parent_revision,
-        status=row.status,
-        point_count=len(pts),
-        points=pts,
-        quality_summary=summary,
-        created_by=row.created_by,
-        note=row.note,
-        created_at=row.created_at,
-    )
-
-
-def _build_project_detail_response(
-    db: Session,
-    project: TracerProject,
-) -> TracerProjectDetailResponse:
-    video = db.get(Video, project.video_id)
-    segment = db.get(SwingSegment, project.segment_id)
-
-    anchor_row = db.scalar(
-        select(TracerAnchorRevision).where(
-            TracerAnchorRevision.project_id == project.id,
-            TracerAnchorRevision.revision == project.active_anchor_revision,
-        )
-    )
-    anchor_resp = (
-        TracerAnchorRevisionResponse(
-            id=anchor_row.id,
-            project_id=anchor_row.project_id,
-            revision=anchor_row.revision,
-            address_pts_us=anchor_row.address_pts_us,
-            top_pts_us=anchor_row.top_pts_us,
-            impact_pts_us=anchor_row.impact_pts_us,
-            finish_pts_us=anchor_row.finish_pts_us,
-            launch_pts_us=anchor_row.launch_pts_us,
-            apex_pts_us=anchor_row.apex_pts_us,
-            landing_pts_us=anchor_row.landing_pts_us,
-            anchors_json=dict(anchor_row.anchors_json or {}),
-            created_by=anchor_row.created_by,
-            created_at=anchor_row.created_at,
-        )
-        if anchor_row
-        else None
-    )
-
-    recipe = get_preset_recipe("studio_neon")
-    if project.active_recipe_id:
-        rec_row = db.get(TracerRenderRecipe, project.active_recipe_id)
-        if rec_row and rec_row.recipe_json:
-            recipe = RenderRecipeV1.model_validate(rec_row.recipe_json)
-
-    swing_resp = _build_track_revision_response(
-        db, project, TrackType.CLUB_HEAD.value, project.active_swing_revision
-    )
-    shot_resp = _build_track_revision_response(
-        db, project, TrackType.BALL.value, project.active_shot_revision
-    )
-
-    meta = dict(project.metadata_json or {})
-    geom = dict(meta.get("geometry") or {})
-    if not geom and video is not None:
-        rot = int(video.rotation or 0) % 360
-        cw = int(video.width or 1080)
-        ch = int(video.height or 1920)
-        uw, uh = (ch, cw) if rot in (90, 270) else (cw, ch)
-        geom = {
-            "coded_width": cw,
-            "coded_height": ch,
-            "rotation_deg": rot,
-            "upright_width": uw,
-            "upright_height": uh,
-            "fps": float(video.fps_num or 60) / float(max(1, video.fps_den or 1)),
-            "is_vfr": bool(video.is_vfr),
-        }
-
-    storage = get_storage_service()
-    orig_exists = False
-    if video and video.storage_key:
-        try:
-            storage.head_object(video.storage_key)
-            orig_exists = True
-        except Exception:
-            orig_exists = False
-
-    meta["original_video_exists"] = orig_exists
-    meta["assist_enabled"] = get_settings().enable_tracer_assist
-    orig_stream_url = (
-        f"/api/videos/{project.video_id}/stream?source=original"
-        if orig_exists
-        else None
-    )
-
-    clip_start_us = int(meta.get("clip_start_pts_us") or ((segment.start_ms if segment else 0) * 1000))
-    clip_end_us = int(meta.get("clip_end_pts_us") or ((segment.end_ms if segment else 3000) * 1000))
-
-    return TracerProjectDetailResponse(
-        id=project.id,
-        owner_id=project.owner_id,
-        session_id=project.session_id,
-        video_id=project.video_id,
-        segment_id=project.segment_id,
-        title=project.title,
-        status=project.status,
-        swing_status=project.swing_status,
-        shot_mode=project.shot_mode,
-        active_swing_revision=project.active_swing_revision,
-        active_shot_revision=project.active_shot_revision,
-        active_anchor_revision=project.active_anchor_revision,
-        active_recipe_id=project.active_recipe_id,
-        source_video_sha256=project.source_video_sha256,
-        coordinate_space_version=project.coordinate_space_version,
-        video_stream_url=f"/api/videos/{project.video_id}/stream",
-        original_video_stream_url=orig_stream_url,
-        clip_start_pts_us=clip_start_us,
-        clip_end_pts_us=clip_end_us,
-        geometry=geom,
-        anchors=anchor_resp,
-        recipe=recipe,
-        swing_track=swing_resp,
-        shot_track=shot_resp,
-        metadata_json=meta,
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-    )
 
 
 @router.get("/models")
@@ -307,7 +168,7 @@ def create_or_get_tracer_project(
         )
     )
     if existing is not None:
-        return _build_project_detail_response(db, existing)
+        return build_project_detail_response(db, existing)
 
     title = payload.title or f"球 #{segment.sequence_no} Tracer Studio"
     project = TracerProject(
@@ -374,7 +235,7 @@ def create_or_get_tracer_project(
     else:
         db.commit()
 
-    return _build_project_detail_response(db, project)
+    return build_project_detail_response(db, project)
 
 
 @router.get("/projects")
@@ -420,7 +281,7 @@ def get_tracer_project_detail(
 ) -> TracerProjectDetailResponse:
     """取得單一 Tracer Studio 專案完整詳情、雙軌點位與渲染配方。"""
     project = _get_owned_project(db, project_id, current_user)
-    return _build_project_detail_response(db, project)
+    return build_project_detail_response(db, project)
 
 
 @router.post("/projects/{project_id}/analyze")
@@ -468,7 +329,7 @@ def analyze_tracer_project(
     state = refreshed.state if refreshed else "failed"
     result: dict[str, Any] = {"job_id": job.id, "job_state": state, "error_code": refreshed.error_code if refreshed else None}
     if state not in {"queued", "running"}:
-        result["project"] = _build_project_detail_response(db, project).model_dump(mode="json")
+        result["project"] = build_project_detail_response(db, project).model_dump(mode="json")
     return result
 
 
@@ -577,7 +438,7 @@ def get_specific_track_revision(
     db: Session = Depends(get_db),
 ) -> TracerTrackRevisionResponse:
     project = _get_owned_project(db, project_id, current_user)
-    resp = _build_track_revision_response(db, project, track_type, revision)
+    resp = build_track_revision_response(db, project, track_type, revision)
     if resp is None:
         raise APIError(404, "TRACK_REVISION_NOT_FOUND", f"找不到 {track_type} 修訂版 {revision}")
     return resp
@@ -734,7 +595,7 @@ def apply_manual_track_edits(
     except IntegrityError as exc:
         db.rollback()
         raise APIError(409, "TRACK_REVISION_CONFLICT", "軌跡已由另一個工作更新，請重新載入") from exc
-    return _build_project_detail_response(db, project)
+    return build_project_detail_response(db, project)
 
 
 @router.post("/projects/{project_id}/assist", response_model=TracerAssistResponse)
@@ -749,7 +610,7 @@ def assist_tracer_project(
     project = _get_owned_project(db, project_id, current_user)
     result = apply_assisted_tracking(db, project, payload, current_user)
     if payload.apply:
-        result.project = _build_project_detail_response(db, project)
+        result.project = build_project_detail_response(db, project)
     return result
 
 
@@ -787,7 +648,7 @@ def rollback_track_revision(
 
     project.updated_at = _now()
     db.commit()
-    return _build_project_detail_response(db, project)
+    return build_project_detail_response(db, project)
 
 
 @router.put("/projects/{project_id}/anchors", response_model=TracerProjectDetailResponse)
@@ -1011,7 +872,7 @@ def update_project_anchors(
     except IntegrityError as exc:
         db.rollback()
         raise APIError(409, "TRACK_REVISION_CONFLICT", "軌跡已由另一個工作更新，請重新載入") from exc
-    return _build_project_detail_response(db, project)
+    return build_project_detail_response(db, project)
 
 
 @router.put("/projects/{project_id}/recipe", response_model=TracerProjectDetailResponse)
@@ -1042,10 +903,11 @@ def update_project_render_recipe(
     project.active_recipe_id = rec_row.id
     project.updated_at = _now()
     db.commit()
-    return _build_project_detail_response(db, project)
+    return build_project_detail_response(db, project)
 
 
 def _build_export_response(exp_job: TracerExportJob) -> TracerExportResponse:
+    state = visible_export_state(exp_job.state, exp_job.expires_at)
     return TracerExportResponse(
         id=exp_job.id,
         owner_id=exp_job.owner_id,
@@ -1055,9 +917,9 @@ def _build_export_response(exp_job: TracerExportJob) -> TracerExportResponse:
         aspect_ratio=exp_job.aspect_ratio,
         fps=exp_job.fps,
         audio_mode=exp_job.audio_mode,
-        state=exp_job.state,
-        download_url=f"/api/tracer/exports/{exp_job.id}/download" if exp_job.state == "completed" else None,
-        sidecar_url=f"/api/tracer/exports/{exp_job.id}/sidecar" if exp_job.state == "completed" else None,
+        state=state,
+        download_url=f"/api/tracer/exports/{exp_job.id}/download" if state == "completed" else None,
+        sidecar_url=f"/api/tracer/exports/{exp_job.id}/sidecar" if state == "completed" else None,
         mp4_sha256=exp_job.mp4_sha256,
         sidecar_sha256=exp_job.sidecar_sha256,
         size_bytes=exp_job.size_bytes,
@@ -1148,6 +1010,7 @@ def create_tracer_export(
         state="queued",
         recipe_snapshot_json=recipe_snapshot,
         clip_snapshots_json=snapshots,
+        expires_at=export_expiry(db, current_user.id),
     )
     db.add(exp_job)
     db.flush()
@@ -1206,6 +1069,7 @@ def download_tracer_export_mp4(
     if exp_job is None:
         raise APIError(404, "TRACER_EXPORT_NOT_FOUND", "找不到指定的 Tracer 匯出記錄")
     verify_owner(db, current_user, exp_job.owner_id, "tracer_export", exp_job.id)
+    require_unexpired(exp_job.expires_at)
     if exp_job.state != "completed" or not exp_job.mp4_storage_key:
         raise APIError(409, "EXPORT_NOT_READY", "匯出影片尚未完成")
 
@@ -1232,6 +1096,7 @@ def download_tracer_export_sidecar(
     if exp_job is None:
         raise APIError(404, "TRACER_EXPORT_NOT_FOUND", "找不到指定的 Tracer 匯出記錄")
     verify_owner(db, current_user, exp_job.owner_id, "tracer_export", exp_job.id)
+    require_unexpired(exp_job.expires_at)
     if exp_job.state != "completed":
         raise APIError(409, "EXPORT_NOT_READY", "匯出 Sidecar 尚未完成")
     return JSONResponse(content=exp_job.sidecar_payload_json or {})

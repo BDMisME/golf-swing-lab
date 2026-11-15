@@ -88,7 +88,7 @@ export default function ExportsPage() {
                         共 {exp.segment_ids?.length || 0} 球
                       </span>
                       <span className="text-xs text-gray-400">
-                        狀態：{st}
+                        狀態：{st === "expired" ? "已到期" : st}
                         {exp.duration_ms
                           ? ` · 時長 ${(exp.duration_ms / 1000).toFixed(1)}s`
                           : ""}
@@ -114,11 +114,11 @@ export default function ExportsPage() {
                       <span className="text-xs font-semibold text-red-400">
                         匯出失敗
                       </span>
-                    ) : (
+                    ) : st !== "expired" ? (
                       <span className="text-xs text-amber-400">
                         FFmpeg 合成處理中...
                       </span>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               );

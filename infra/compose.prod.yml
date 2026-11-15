@@ -29,7 +29,10 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-gsl-minio:7aac2a2}
+    build:
+      context: ..
+      dockerfile: infra/docker/minio.Dockerfile
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
@@ -37,6 +40,11 @@ services:
       MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?請設定 S3_SECRET_ACCESS_KEY}
     volumes:
       - minio_prod_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   api:
     build:
@@ -49,7 +57,7 @@ services:
       redis:
         condition: service_healthy
       minio:
-        condition: service_started
+        condition: service_healthy
     environment:
       APP_ENV: production
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gsl}:${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-golf_swing_lab}
@@ -66,10 +74,18 @@ services:
       ALLOWED_ORIGINS: ${APP_BASE_URL:?請設定 HTTPS 公開網址}
       INLINE_WORKER_FALLBACK: "false"
       ENABLE_GOLDEN_AUDIT: "false"
+      ENABLE_TRACER_ASSIST: ${ENABLE_TRACER_ASSIST:-false}
       LLM_PROVIDER: none
       ENABLE_EXTERNAL_LLM: "false"
+      POSE_BACKEND: mediapipe
     ports:
       - "127.0.0.1:${API_PORT:-28000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
 
   worker:
     build:
@@ -77,12 +93,8 @@ services:
       dockerfile: infra/docker/worker.Dockerfile
     restart: unless-stopped
     depends_on:
-      postgres:
+      api:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_started
     environment:
       APP_ENV: production
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gsl}:${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-golf_swing_lab}
@@ -95,6 +107,7 @@ services:
       S3_BUCKET: ${S3_BUCKET:-golf-swing-lab}
       LLM_PROVIDER: none
       ENABLE_EXTERNAL_LLM: "false"
+      POSE_BACKEND: mediapipe
 
   web:
     build:
@@ -104,7 +117,8 @@ services:
         API_UPSTREAM_URL: http://api:8000
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     ports:
       - "${WEB_PORT:-23000}:3000"
 

@@ -32,7 +32,7 @@ jobs:
       - run: |
           uv run ruff check --select F,B,E7,E9 --ignore B008 apps packages tests/test_vnext_access.py tests/test_vnext_assisted_tracking.py
           uv run mypy apps packages
-          uv run pytest -q tests/test_vnext_access.py tests/test_vnext_assisted_tracking.py tests/test_vnext_export_preservation.py tests/test_storage_security_guards.py tests/test_offline_llm_guard.py tests/test_r3_verifiable_scoring.py tests/test_r4_dtl_algorithms.py tests/test_r5_personalized_coach.py tests/test_tracer_engines.py tests/test_tracer_contracts_and_math.py
+          uv run pytest -q tests/test_vnext*.py tests/test_storage_security_guards.py tests/test_offline_llm_guard.py tests/test_r3_verifiable_scoring.py tests/test_r4_dtl_algorithms.py tests/test_r5_personalized_coach.py tests/test_tracer_engines.py tests/test_tracer_contracts_and_math.py
       - name: 驗證 API 契約與前端型別
         run: |
           uv run python -m packages.contracts.export_openapi
@@ -50,7 +50,7 @@ jobs:
           npm --prefix apps/web test
           npm --prefix apps/web run build
 
-  postgres-and-redis-integration:
+  docker-integration:
     runs-on: ubuntu-latest
     env:
       DATABASE_URL: postgresql+psycopg://gsl:gsl_ci_database@127.0.0.1:25432/gsl_ci
@@ -84,3 +84,22 @@ jobs:
           uv run alembic -c apps/api/alembic.ini upgrade head
       - run: |
           uv run pytest -q tests/test_r1_r2_auth_and_models.py tests/test_r3_r4_upload_probe_and_worker.py tests/test_tracer_api_and_security.py tests/test_r13_golden_set_integrity.py tests/test_vnext_postgres_relay.py
+      - name: MinIO 分片、續傳與物件回收
+        env:
+          GSL_MINIO_E2E: "1"
+          GSL_LONG_MEDIA_E2E: "1"
+          STORAGE_PROVIDER: s3
+          INLINE_WORKER_FALLBACK: "true"
+          S3_ENDPOINT_URL: http://127.0.0.1:29882
+          S3_INTERNAL_ENDPOINT_URL: http://127.0.0.1:29882
+          S3_ACCESS_KEY_ID: gsl_ci_storage
+          S3_SECRET_ACCESS_KEY: gsl_ci_storage_fixture
+          S3_BUCKET: gsl-ci-media
+        run: |
+          docker build -f infra/docker/minio.Dockerfile -t gsl-minio-ci infra/docker
+          trap 'docker rm -f gsl-minio-ci' EXIT
+          docker run -d --name gsl-minio-ci -p 127.0.0.1:29882:9000 \
+            -e MINIO_ROOT_USER="$S3_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$S3_SECRET_ACCESS_KEY" \
+            gsl-minio-ci server /data
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:29882/minio/health/live
+          uv run pytest -q tests/test_vnext_media_completion.py

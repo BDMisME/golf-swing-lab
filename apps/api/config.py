@@ -113,6 +113,7 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:23000,http://127.0.0.1:23000,http://localhost:3000"
 
     defer_upload_validation: bool | None = None
+    max_owner_video_bytes: int = 64 * 1024**3
     max_upload_bytes: int = 8589934592  # 8 GiB
     max_video_duration_sec: int = 1800  # 30 minutes
     worker_concurrency: int = 1

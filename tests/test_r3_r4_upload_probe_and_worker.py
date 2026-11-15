@@ -254,7 +254,16 @@ def test_worker_job_idempotency_cancel_and_retry_limits(tmp_path: Path) -> None:
         job_row.attempt_count = 2
         db.commit()
 
-    # 因為 heartbeat 逾時 > 180s，允許安全重試
+    # 過期的階段進度無法證明 Worker 已離開。
+    still_running = client.post(f"/api/jobs/{job_id}/retry", headers=headers)
+    assert still_running.status_code == 400
+    assert still_running.json()["code"] == "JOB_NOT_RETRYABLE"
+    with SessionLocal() as db:
+        job_row = db.get(AnalysisJob, job_id)
+        assert job_row is not None
+        job_row.status = "failed"
+        db.commit()
+
     retry_ok = client.post(f"/api/jobs/{job_id}/retry", headers=headers)
     assert retry_ok.status_code == 200
 

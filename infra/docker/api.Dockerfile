@@ -18,7 +18,8 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 WORKDIR /app
 
 COPY pyproject.toml ./
-RUN uv pip install --no-cache -r pyproject.toml
+ARG UV_TORCH_BACKEND=cpu
+RUN uv pip install --no-cache --torch-backend "$UV_TORCH_BACKEND" -r pyproject.toml
 
 COPY apps ./apps
 COPY packages ./packages

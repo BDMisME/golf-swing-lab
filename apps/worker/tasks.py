@@ -17,6 +17,7 @@ from apps.api.models import (
     SwingMetric,
     SwingScore,
     SwingSegment,
+    Upload,
     UserSetting,
     Video,
 )
@@ -37,10 +38,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _append_job_log(db: Session, job: AnalysisJob, stage: str, progress: int, message: str) -> bool:
+def _append_job_log(db: Session, job: AnalysisJob, stage: str, progress: int, message: str, *, attempt: int) -> bool:
     """更新背景任務階段、進度與 Heartbeat；若任務已被取消則回傳 False。"""
-    db.refresh(job)
-    if job.status == "cancelled":
+    db.refresh(job, with_for_update=True)
+    if job.status != "running" or job.attempt_count != attempt:
         return False
     job.stage = stage
     job.progress = progress
@@ -120,8 +121,9 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 return {"status": "completed", "job_id": job_id, "segments_detected": seg_count}
             return {"status": job.status, "job_id": job_id}
 
-        # 重新整理 job 物件
+        # 捕捉此次領取號，避免舊程序在較新的工作上寫入進度。
         db.refresh(job)
+        attempt = job.attempt_count
 
         try:
             with tempfile.TemporaryDirectory(prefix=f"gsl_job_{job.id[:8]}_") as tmp_dir:
@@ -129,9 +131,10 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 ext = Path(video.original_name).suffix or ".mp4"
                 local_raw = tmp_root / f"raw{ext}"
                 local_proxy = tmp_root / "proxy.mp4"
+                local_proxy_map = tmp_root / "proxy-map.json.gz"
                 local_thumb = tmp_root / "thumb.jpg"
 
-                if not _append_job_log(db, job, "probe", 10, "正在從物件儲存下載原始影片並執行 ffprobe 解析"):
+                if not _append_job_log(db, job, "probe", 10, "正在從物件儲存下載原始影片並執行 ffprobe 解析", attempt=attempt):
                     return {"status": "cancelled", "job_id": job_id}
 
                 storage.download_to_path(video.storage_key, local_raw)
@@ -152,6 +155,9 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 except VideoProbeError:
                     if requires_validation:
                         video.ingest_status = "corrupt"
+                        upload = db.scalar(select(Upload).where(Upload.video_id == video.id, Upload.state == "completed"))
+                        if upload:
+                            upload.state = "failed"
                         db.commit()
                     raise
 
@@ -166,22 +172,30 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 video.has_audio = meta.has_audio
                 db.commit()
 
-                if not _append_job_log(db, job, "proxy", 18, "正在生成 Safari 相容 H.264 預覽 Proxy 與縮圖"):
+                if not _append_job_log(db, job, "proxy", 18, "正在生成 Safari 相容 H.264 預覽 Proxy 與縮圖", attempt=attempt):
                     return {"status": "cancelled", "job_id": job_id}
 
                 try:
-                    generate_proxy_and_thumbnail(local_raw, local_proxy, local_thumb)
+                    generate_proxy_and_thumbnail(local_raw, local_proxy, local_thumb, frame_map_path=local_proxy_map)
                     if local_proxy.exists():
-                        proxy_key = f"proxies/{video.owner_id}/{video.id}/proxy.mp4"
+                        with local_proxy.open("rb") as proxy_handle:
+                            proxy_digest = hashlib.file_digest(proxy_handle, "sha256").hexdigest()
+                        proxy_prefix = f"proxies/{video.owner_id}/{video.id}/{proxy_digest}"
+                        proxy_key = f"{proxy_prefix}/proxy.mp4"
                         storage.put_file(proxy_key, local_proxy, "video/mp4")
                         video.proxy_storage_key = proxy_key
+                        video.proxy_map_storage_key = None
+                        if local_proxy_map.exists():
+                            map_key = f"{proxy_prefix}/proxy-map.json.gz"
+                            storage.put_file(map_key, local_proxy_map, "application/gzip")
+                            video.proxy_map_storage_key = map_key
                     if local_thumb.exists():
                         thumb_key = f"thumbnails/{video.owner_id}/{video.id}/thumb.jpg"
                         storage.put_file(thumb_key, local_thumb, "image/jpeg")
                         video.thumbnail_storage_key = thumb_key
                     db.commit()
                 except Exception as proxy_err:
-                    _append_job_log(db, job, "proxy", 22, f"預覽轉碼跳過 ({proxy_err})，直接使用原片執行高爾夫分析")
+                    _append_job_log(db, job, "proxy", 22, f"預覽轉碼跳過 ({proxy_err})，直接使用原片執行高爾夫分析", attempt=attempt)
                     if not local_thumb.exists():
                         try:
                             extract_thumbnail_fallback(local_raw, local_thumb)
@@ -198,7 +212,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 detector = CoarseToFineDetector(model_version=settings.analysis_model_version)
 
                 def _progress_hook(stage: str, pct: int, msg: str) -> None:
-                    _append_job_log(db, job, stage, pct, msg)
+                    _append_job_log(db, job, stage, pct, msg, attempt=attempt)
 
                 detected_segments, quality_summary = detector.analyze_video(
                     video_path=analysis_target,
@@ -207,15 +221,18 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 )
 
                 db.refresh(job)
-                if job.status == "cancelled":
+                if job.status != "running" or job.attempt_count != attempt:
                     return {"status": "cancelled", "job_id": job_id}
 
                 video.quality_flags_json = quality_summary
                 video.ingest_status = "ready"
 
-                if not _append_job_log(db, job, "scoring", 85, "正在計算可解釋動作評分 (score-v1) 與寫入資料庫"):
+                if not _append_job_log(db, job, "scoring", 85, "正在計算可解釋動作評分 (score-v1) 與寫入資料庫", attempt=attempt):
                     return {"status": "cancelled", "job_id": job_id}
 
+                db.refresh(job, with_for_update=True)
+                if job.status != "running" or job.attempt_count != attempt:
+                    return {"status": job.status, "job_id": job_id}
                 # 取得使用者自訂權重（若有）
                 user_setting = db.scalar(
                     select(UserSetting).where(UserSetting.owner_id == video.owner_id)
@@ -342,7 +359,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
         except Exception as exc:
             db.rollback()
             job_err = db.get(AnalysisJob, job_id)
-            if job_err:
+            if job_err and job_err.status == "running" and job_err.attempt_count == attempt:
                 job_err.status = "failed"
                 job_err.stage = "failed"
                 job_err.error_code = "ANALYSIS_PIPELINE_ERROR"
@@ -413,6 +430,7 @@ def run_export_job(export_id: str) -> dict[str, Any]:
                 exp.duration_ms = int(export_info["duration_ms"])
                 exp.size_bytes = int(export_info["size_bytes"])
                 exp.state = "completed"
+                exp.error_message = None
                 exp.error_message = None
                 db.commit()
                 return {

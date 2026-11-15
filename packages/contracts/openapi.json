@@ -1259,6 +1259,20 @@
             "title": "Frame Pts Us",
             "type": "array"
           },
+          "original_pts_us": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Original Pts Us",
+            "type": "array"
+          },
           "playback_origin_pts_us": {
             "title": "Playback Origin Pts Us",
             "type": "integer"

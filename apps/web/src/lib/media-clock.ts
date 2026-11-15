@@ -22,3 +22,24 @@ export function stepFrameTime(
   const index = Math.max(0, Math.min(frames.length - 1, low - 1 + delta));
   return (frames[index] - timeline.playback_origin_pts_us) / 1_000_000;
 }
+
+export function originalPtsAt(
+  timeline: SwingFrameTimeline | null,
+  playbackSec: number,
+): number | null {
+  if (timeline?.clock !== "observed_pts" || !Number.isFinite(playbackSec)) return null;
+  const current = Math.round(playbackSec * 1_000_000) + timeline.playback_origin_pts_us;
+  const frames = timeline.frame_pts_us;
+  let lo = 0;
+  let hi = frames.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid] <= current) lo = mid + 1;
+    else hi = mid;
+  }
+  const index = lo - 1;
+  if (index < 0) return null;
+  const last = frames[frames.length - 1];
+  if (current > last && current - last > 50_000) return null;
+  return timeline.source === "original" ? frames[index] : timeline.original_pts_us?.[index] ?? null;
+}

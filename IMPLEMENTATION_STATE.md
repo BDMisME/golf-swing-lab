@@ -1,5 +1,12 @@
 # IMPLEMENTATION_STATE.md — 專案實作狀態與中斷恢復紀錄
 
+## vNext / R5 P0–P2 續作（2026-11-16）
+
+- P0 已補運算中斷後的有限補派、帳號原片配額、上傳與匯出到期回收。隔離 PostgreSQL／Redis／MinIO 已驗證實際斷掉匯出程序、補派同一工作及刪除到期物件。生產 Compose 本機已走通 HEVC 上傳、分析、兩種匯出與下載。
+- P1 已接通代理影格與原片 PTS 對照，並抽出上傳路由、比較型別、姿勢報告及改善建議、揮桿事件資料、Tracer 回應及候選視窗。舊代理缺少對應時，Studio 仍可由原有入口開啟。原生 macOS WebKit 有雙球呈現時間及 Tracer 匯出證據。
+- P2 已補來源雜湊、分層誤差與成對操作耗時評估。三幀輔助仍以 `ENABLE_TRACER_ASSIST=true` 試用。iPhone Safari、真實長片使用流程、120／240 fps 原片及雙人盲測維持 `NOT_VALIDATED`。自動 Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。
+- 資料庫 head 為 `0009_proxy_frame_map`。先升級 migration，再一起更新 Web、API、Worker。各層的實際驗證與剩餘缺口見 [交付說明](docs/VNEXT_R5_IMPLEMENTATION.md) 與 [測試報告](docs/TEST_REPORT.md)。
+
 ## vNext / R5 首輪實作（2026-11-15）
 
 - 已交付 P0 權限與資料保全、P1 復盤工作流與分批拆解、P2 人工引導追蹤的第一批程式與驗收。使用方法、部署差異與未關閉項目詳見 [實作與驗證](docs/VNEXT_R5_IMPLEMENTATION.md)。

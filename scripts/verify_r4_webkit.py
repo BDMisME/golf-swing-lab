@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 import os
@@ -71,7 +71,8 @@ def prepare_e2e_project() -> tuple[str, str, str]:
     from fastapi.testclient import TestClient
     from apps.api.main import app
 
-    seg_id = "e9ef2b80-e9d7-40d3-9be7-6a5b2e4faa7d"
+    fixture_id = os.environ.get("GSL_WEBKIT_SEGMENT_ID")
+    seg_id = fixture_id or "e9ef2b80-e9d7-40d3-9be7-6a5b2e4faa7d"
     with SessionLocal() as db:
         ensure_tracer_model_registry(db)
         seg = db.get(SwingSegment, seg_id)
@@ -89,7 +90,7 @@ def prepare_e2e_project() -> tuple[str, str, str]:
         json={
             "segment_id": seg_id,
             "preset_id": "studio_neon",
-            "auto_analyze": True,
+            "auto_analyze": fixture_id is None,
         },
     )
     assert resp.status_code in (200, 201), resp.text
@@ -196,7 +197,7 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
 
     env = os.environ.copy()
     env["PYTHONPATH"] = "."
-    env["NEXT_PUBLIC_API_BASE_URL"] = "http://localhost:28000"
+    env["API_UPSTREAM_URL"] = "http://127.0.0.1:28000"
     env["ALLOWED_ORIGINS"] = (
         "http://localhost:3000,http://127.0.0.1:3000,http://localhost:23000,http://127.0.0.1:23000"
     )
@@ -566,7 +567,8 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
         }
 
         # Save Screenshot
-        out_png = Path("docs/r4/webkit_tracer_studio.png")
+        evidence_dir = Path(os.environ.get("GSL_WEBKIT_EVIDENCE_DIR", "/tmp/r4_actual_visual_parity"))
+        out_png = evidence_dir / "webkit_tracer_studio.png"
         out_png.parent.mkdir(parents=True, exist_ok=True)
         snap_state = {"done": False, "saved": False}
 
@@ -615,7 +617,7 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
         api_client = TestClient(fastapi_app)
         auth_headers = {"Authorization": f"Bearer {token}"}
 
-        parity_dir = Path("/tmp/r4_actual_visual_parity")
+        parity_dir = evidence_dir
         parity_dir.mkdir(parents=True, exist_ok=True)
 
         with SessionLocal() as db:
@@ -717,6 +719,16 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
             sidecar_out = parity_dir / f"parity_{preset_id}_{aspect_str.replace(':', 'x')}_{fps_val}fps.tracer.json"
             export_single_tracer_clip(spec=spec, output_mp4_path=mp4_out, sidecar_json_path=sidecar_out)
 
+            # 每種輸出都有同 CFR、裁切及 H.264 編碼的無軌跡對照。
+            control_recipe = recipe.model_copy(deep=True)
+            control_recipe.swing_tracer.enabled = False
+            control_recipe.shot_tracer.enabled = False
+            clean_control = parity_dir / f"control_{preset_id}_{aspect_str.replace(':', 'x')}_{fps_val}fps.mp4"
+            export_single_tracer_clip(
+                spec=replace(spec, recipe=control_recipe, swing_points=[], shot_points=[]),
+                output_mp4_path=clean_control,
+            )
+
             layout = compute_output_layout(ctx_p.geometry, target_aspect=aspect_str)
             step_us = 1_000_000.0 / float(fps_val)
 
@@ -785,6 +797,7 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
                     layout=layout,
                     active_points=expected_pts,
                     expect_artistic_dashed=use_artistic,
+                    encoded_baseline_bgr=_decode_mp4_frame_at_index(clean_control, frame_idx),
                 )
                 cp_dict = asdict(cp_res)
                 cp_dict["profile"] = f"{preset_id} ({aspect_str} @{fps_val}fps)"
@@ -798,7 +811,7 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
                 )
 
         step3_passed = (
-            len(all_visual_checkpoints) >= 20
+            len(all_visual_checkpoints) == 24
             and all(c["passed"] for c in all_visual_checkpoints)
         )
         step3_status = "PASS" if step3_passed else "FAIL"
@@ -912,7 +925,7 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
             return str(obj)
 
         clean_summary = _clean_objc_for_json(summary)
-        report_file = Path("/tmp/r4_webkit_report.json")
+        report_file = evidence_dir / "webkit_report.json"
         report_file.write_text(json.dumps(clean_summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Report saved to {report_file}")
 

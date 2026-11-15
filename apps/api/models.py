@@ -124,6 +124,7 @@ class Video(Base):
         String(36), ForeignKey("practice_sessions.id", ondelete="CASCADE"), nullable=False, index=True
     )
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    proxy_map_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     proxy_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     thumbnail_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
@@ -258,6 +259,9 @@ class JobDispatch(Base):
     timeout: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    recoveries: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
 
 
 class SwingSegment(Base):
@@ -714,6 +718,7 @@ class TracerExportJob(Base):
     parity_report_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     sidecar_payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False

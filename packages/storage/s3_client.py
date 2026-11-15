@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import uuid
 from collections.abc import Iterator
 from functools import lru_cache
@@ -137,18 +138,25 @@ class LocalStorageService:
         dest_file.parent.mkdir(parents=True, exist_ok=True)
 
         part_dir = self.uploads_dir / s3_upload_id
+        if not part_dir.exists() and dest_file.is_file():
+            return self.head_object(storage_key)
         sorted_parts = sorted(parts, key=lambda p: int(p["part_number"]))
 
         sha256_hash = hashlib.sha256()
-        with dest_file.open("wb") as out_f:
-            for p in sorted_parts:
-                part_no = int(p["part_number"])
-                p_file = part_dir / f"part_{part_no:05d}.bin"
-                if not p_file.exists():
-                    raise FileNotFoundError(f"找不到分段檔案: {p_file}")
-                chunk = p_file.read_bytes()
-                out_f.write(chunk)
-                sha256_hash.update(chunk)
+        with tempfile.NamedTemporaryFile(dir=dest_file.parent, delete=False) as output:
+            pending = Path(output.name)
+            try:
+                for part in sorted_parts:
+                    part_no = int(part["part_number"])
+                    chunk = (part_dir / f"part_{part_no:05d}.bin").read_bytes()
+                    if hashlib.md5(chunk).hexdigest() != str(part["etag"]).strip('"'):
+                        raise ValueError(f"第 {part_no} 片的 ETag 不符")
+                    output.write(chunk)
+                    sha256_hash.update(chunk)
+                output.close()
+                pending.replace(dest_file)
+            finally:
+                pending.unlink(missing_ok=True)
 
         shutil.rmtree(part_dir, ignore_errors=True)
         return {
@@ -349,6 +357,13 @@ class S3StorageService:
             )
         except ClientError as exc:
             err_code = exc.response.get("Error", {}).get("Code", "")
+            if err_code == "NoSuchUpload":
+                # 同一上傳的物件鍵唯一。合併成功但 DB 未提交時，允許上層重驗既有物件。
+                try:
+                    return self.head_object(storage_key)
+                except ClientError as missing:
+                    if missing.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+                        raise
             if err_code == "XMinioStorageFull":
                 raise RuntimeError(
                     "S3/MinIO 存儲空間已滿 (XMinioStorageFull)。"
@@ -365,8 +380,9 @@ class S3StorageService:
                 Key=storage_key,
                 UploadId=s3_upload_id,
             )
-        except ClientError:
-            pass
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchUpload":
+                raise
 
     def delete_object(self, key: str) -> None:
         self.internal_client.delete_object(Bucket=self.bucket, Key=key)

@@ -188,7 +188,8 @@ export default function TracerStudioProjectPage() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [analysisJobId, projectId]);
 
-  const canEdit = timeline?.clock === "observed_pts" && videoSourceMode === "ORIGINAL";
+  const hasGeometry = Number(project?.geometry.upright_width) > 0 && Number(project?.geometry.upright_height) > 0;
+  const canEdit = timeline?.clock === "observed_pts" && videoSourceMode === "ORIGINAL" && hasGeometry;
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -633,9 +634,9 @@ export default function TracerStudioProjectPage() {
               </h1>
               <p className="text-[11px] text-slate-400 font-mono">
                 原片 SHA256: {project.source_video_sha256.slice(0, 16)}... ·
-                正向解析度: {project.geometry.upright_width}x
-                {project.geometry.upright_height} @{" "}
-                {Number(project.geometry.fps || 60).toFixed(2)}fps
+                正向解析度：{hasGeometry
+                  ? `${project.geometry.upright_width} × ${project.geometry.upright_height}`
+                  : "未知"}
               </p>
             </div>
           </div>
@@ -730,7 +731,7 @@ export default function TracerStudioProjectPage() {
               onSpatialAnchorSet={handleSpatialAnchorSet}
             />
 
-            {!canEdit && <p className="text-xs text-amber-300">目前只能預覽。逐幀標註需可驗證的原片時間碼。</p>}
+            {!canEdit && <p className="text-xs text-amber-300">目前只能預覽。逐幀標註需有可驗證的原片時間碼與畫面尺寸。</p>}
             {analysisJobId && <p role="status" className="text-xs text-slate-300">原片追蹤處理中…</p>}
             {project.metadata_json?.assist_enabled === true && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-700 p-3 text-sm">

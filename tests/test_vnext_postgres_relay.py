@@ -13,10 +13,11 @@ from apps.worker.tasks import run_video_analysis_job
 
 
 @pytest.mark.skipif(os.environ.get("GSL_POSTGRES_E2E") != "1", reason="需要隔離 PostgreSQL 與 Redis")
-def test_committed_work_survives_api_exit_before_enqueue(monkeypatch) -> None:
+@pytest.mark.parametrize("attempt", range(1, 11))
+def test_committed_work_survives_api_exit_before_enqueue(monkeypatch, attempt: int) -> None:
     settings = get_settings()
     monkeypatch.setattr(settings, "inline_worker_fallback", False)
-    queue_name = "gsl-vnext-test"
+    queue_name = f"gsl-vnext-test-{attempt}"
     with SessionLocal() as db, Redis.from_url(settings.redis_url) as redis:
         dispatch_id = stage_dispatch(db, queue_name, run_video_analysis_job, "fixture-unused-job")
         assert dispatch_id
@@ -29,7 +30,7 @@ def test_committed_work_survives_api_exit_before_enqueue(monkeypatch) -> None:
             relay_job_dispatches(dispatch_id)
             assert queue.get_job_ids().count(relay_id) == 1
             job = queue.fetch_job(relay_id)
-            assert job is not None and job.args == ("fixture-unused-job",)
+            assert job is not None and job.args == (dispatch_id,)
             db.expire_all()
             recorded = db.scalar(select(JobDispatch).where(JobDispatch.id == dispatch_id))
             assert recorded is not None and recorded.dispatched_at is not None

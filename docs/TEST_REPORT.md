@@ -1,5 +1,23 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## vNext / R5 P0–P2 續作（2026-11-16）
+
+本輪以 `02e3bab` 為基準，migration head 為 `0009_proxy_frame_map`。測試全程設定 `LLM_PROVIDER=none` 並關閉外部 LLM。原生瀏覽器為 macOS 26.5.1 WKWebView，主機 FFmpeg 為 9.0.2。
+
+| 層級 | 實際證據 | 狀態 |
+| --- | --- | --- |
+| 單元與 SQLite | CI 對應命令 67 項通過，32 項需要容器的案例在此層跳過。涵蓋跨租戶權限、配額保留、下載過期、原片與代理 PTS 對照、合約欄位、光流降級及盲測 provenance。修正記憶體 SQLite 在 API 跨執行緒使用不同資料庫的問題。 | `PASS` |
+| 前端與合約 | TypeScript、11 項 Vitest、Next.js 正式建置、新舊 API 成功回應與具名欄位相容性通過。Python 指定 Ruff 檢查及 mypy 92 檔通過。更新鎖定的 PostCSS、Vitest 與相關相依後，`npm audit` 回報 0 項。 | `PASS` |
+| Docker 服務整合 | 開發 Compose 的 PostgreSQL、Redis 與 MinIO 啟動並通過健康檢查。158 項後端指定回歸通過，含 20 組 MinIO 錯誤 ETag、正確合併、重複提交及刪除，以及 10 組資料庫已提交的 Redis 重複補派。主機 API 驗證 10／30 分鐘合成壓力片的中斷續傳，已確認分片重傳 0。30 分鐘案例另驗證物件已合併、DB 尚未提交的中斷點。PostgreSQL 空庫升級及 `0003` 往返通過。 | `PASS` |
+| 生產 Compose 本機驗收 | API、Worker、Web、PostgreSQL、Redis、MinIO 六個服務啟動。11 秒實拍 HEVC 走 Web 入口登入、五片上傳、未驗證拒播、Worker 分析、原片與代理 206、214 組代理／原片 PTS、離線教練報告、一般與 Tracer MP4 及 sidecar 下載。API 確實回傳 Secure、HttpOnly Cookie，測試在本機 HTTP 手動帶入此 Cookie。 | `PASS` |
+| RQ 故障與到期回收 | 主機 Worker 連隔離 PostgreSQL、Redis、MinIO。於一般匯出進入處理時對測試 Workhorse 送出 SIGKILL，同一工作補派 1 次。重新下載後 ffprobe 可解析，將該工件設為到期後，工作狀態 `expired` 且 MinIO HEAD 回 404。 | `PASS` |
+| macOS 雙球同步 | 以實拍衍生的 30／60 fps H.264 片段從場次頁依測試上桿頂點對齊。在 420 點寬視窗播放，依 `requestVideoFrameCallback.mediaTime` 取 30 組實際呈現時間。P95 與最大漂移均 33.33 ms，門檻 ≤100 ms。對齊錨點為手動測試設定。 | `PASS` |
+| macOS Tracer | 在原生瀏覽器使用 11 秒實拍 HEVC 驗證原片、DOM 編修、版本回滾與下載。每種輸出使用同編碼無軌跡對照。匯出畫面通過 24／24 取樣點，最大中心線偏移 1.3448 px（1080p 基準），最大抽樣影格差 0 幀。下載 H.264 含聲軌。手動軌跡僅供畫面對照。另以 5 px 故障注入確定驗收會拒絕失真。 | `PASS` |
+| 較大驗收矩陣 | 其他任務類型的完整斷點與併發組合、效能基線、各旋轉與來源切換組合、公開 HTTPS 部署與該環境的代理及 APM 日誌尚未完整測量。 | `NOT_VALIDATED` |
+| 真實 iPhone 及追蹤效度 | iPhone Safari 實際斷線、10／30 分鐘真實長片回顧、五位球友實機操作、120／240 fps 原片與雙人盲測未執行。Gate 2／3 自動追蹤維持 `BLOCKED / NOT_VALIDATED`。 | `NOT_VALIDATED` |
+
+重跑長片傳輸請指定隔離 PostgreSQL、Redis 與 MinIO，設定 `GSL_MINIO_E2E=1 GSL_LONG_MEDIA_E2E=1` 後執行 `pytest -q tests/test_vnext_media_completion.py`。匯出中斷使用 `scripts.verify_vnext_worker_recovery`，macOS 呈現取樣使用 `scripts.verify_vnext_comparison_webkit`，Tracer 像素與下載使用 `scripts.seed_vnext_webkit_fixture` 及 `scripts.verify_r4_webkit`。
+
 ## vNext / R5 實作回歸（2026-11-15）
 
 | 層級 | 實際證據 | 狀態 |

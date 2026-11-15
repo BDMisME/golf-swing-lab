@@ -1,9 +1,10 @@
 FROM node:22-alpine AS base
+ENV NEXT_TELEMETRY_DISABLED=1
 
 FROM base AS deps
 WORKDIR /app
 COPY apps/web/package.json apps/web/package-lock.json* ./
-RUN npm install
+RUN npm ci
 
 FROM base AS builder
 WORKDIR /workspace/apps/web

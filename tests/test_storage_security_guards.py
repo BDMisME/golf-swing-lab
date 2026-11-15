@@ -4,6 +4,7 @@
 """
 
 from pathlib import Path
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -77,7 +78,7 @@ def test_storage_file_endpoint_idor_and_traversal_isolation(
             ),
             ExportJob(
                 owner_id=owner_a.id, storage_key="exports/user-a-001/exp1/out.mp4",
-                state="completed", expires_at=utcnow(),
+                state="completed", expires_at=utcnow() + timedelta(days=1),
             ),
             TracerExportJob(
                 owner_id=owner_a.id, mp4_storage_key="exports/tracer/user-a-001/texp1.mp4", state="completed",

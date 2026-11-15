@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from apps.api.config import get_settings
 from apps.api.db import SessionLocal
 from apps.api.models import JobDispatch
+from apps.api.services.job_recovery import run_dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,8 @@ def relay_job_dispatches(dispatch_id: str | None = None) -> None:
             queue = Queue(record.queue, connection=redis)
             try:
                 queue.enqueue_call(
-                    record.operation, args=tuple(record.arguments), timeout=record.timeout,
+                    run_dispatch, args=(record.id,), timeout=record.timeout,
+                    result_ttl=86400, failure_ttl=604800,
                     job_id=f"gsl-{record.id}", unique=True,
                     retry=Retry(max=2) if record.queue == "gsl-maintenance" else None,
                 )

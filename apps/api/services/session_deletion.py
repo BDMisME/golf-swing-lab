@@ -31,7 +31,7 @@ def collect_session_artifacts(db: Session, session: PracticeSession) -> tuple[li
         raise APIError(409, "SESSION_IN_USE", "請先取消或等候場次分析完成，再刪除場次。")
 
     keys = {key for video in videos for key in [
-        video.storage_key, video.proxy_storage_key, video.thumbnail_storage_key,
+        video.storage_key, video.proxy_storage_key, video.thumbnail_storage_key, video.proxy_map_storage_key,
     ] if key}
     keys.update(key for key in db.scalars(select(TracerTrackRevision.storage_key).where(
         TracerTrackRevision.project_id.in_(project_ids)
