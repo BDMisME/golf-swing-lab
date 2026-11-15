@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,9 +20,11 @@ from apps.api.models import (
     UserSetting,
     Video,
 )
-from packages.analysis.detection.scanner import CoarseToFineDetector
+from apps.api.services.swing_preservation import replaceable_segments
+from packages.analysis.detection.scanner import CoarseToFineDetector, compute_time_iou
 from packages.analysis.exporter import export_swing_compilation
 from packages.analysis.probe import (
+    VideoProbeError,
     extract_thumbnail_fallback,
     generate_proxy_and_thumbnail,
     probe_video_file,
@@ -84,7 +87,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
             return {"status": "completed", "job_id": job_id, "segments_detected": seg_count}
 
         video = db.get(Video, job.video_id)
-        if not video:
+        if not video or video.owner_id != job.owner_id:
             job.status = "failed"
             job.error_code = "VIDEO_NOT_FOUND"
             job.error_message = "找不到關聯的影片紀錄"
@@ -132,7 +135,25 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                     return {"status": "cancelled", "job_id": job_id}
 
                 storage.download_to_path(video.storage_key, local_raw)
-                meta = probe_video_file(local_raw, collect_pts=True)
+                requires_validation = video.ingest_status == "uploaded_pending_validation"
+                try:
+                    meta = probe_video_file(local_raw, collect_pts=True)
+                    if meta.duration_ms > settings.max_video_duration_sec * 1000:
+                        raise VideoProbeError("影片超過單檔時長上限")
+                    if requires_validation:
+                        if local_raw.stat().st_size != video.size_bytes:
+                            raise VideoProbeError("原片大小與已確認的上傳紀錄不符")
+                        with local_raw.open("rb") as source:
+                            digest = hashlib.file_digest(source, "sha256").hexdigest()
+                        if video.sha256 and video.sha256.lower() != digest:
+                            raise VideoProbeError("原片校驗值與上傳計畫不符")
+                        video.sha256 = digest
+                        video.ingest_status = "uploaded"
+                except VideoProbeError:
+                    if requires_validation:
+                        video.ingest_status = "corrupt"
+                        db.commit()
+                    raise
 
                 video.duration_ms = meta.duration_ms
                 video.width = meta.width
@@ -205,27 +226,25 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                     else None
                 )
 
-                # 僅清除非人工手動鎖定 (manual_override == False) 之舊自動片段，保留人工校正成果
-                existing_auto_segments = db.scalars(
-                    select(SwingSegment).where(
-                        SwingSegment.video_id == video.id,
-                        SwingSegment.manual_override.is_(False),
-                    )
-                ).all()
-                for old_seg in existing_auto_segments:
+                db.execute(select(Video.id).where(Video.id == video.id).with_for_update()).scalar_one()
+                retained, replaceable = replaceable_segments(db, video)
+                for old_seg in replaceable:
                     db.delete(old_seg)
                 db.flush()
 
-                existing_manual_count = len(
-                    db.scalars(
-                        select(SwingSegment).where(
-                            SwingSegment.video_id == video.id,
-                            SwingSegment.manual_override.is_(True),
-                        )
-                    ).all()
-                )
-
-                for idx, cand in enumerate(detected_segments, start=existing_manual_count + 1):
+                unrepresented = [
+                    candidate for candidate in detected_segments
+                    if not any(
+                        compute_time_iou(candidate.start_ms, candidate.end_ms, seg.start_ms, seg.end_ms) >= 0.45
+                        for seg in retained
+                    )
+                ]
+                used_sequence = {seg.sequence_no for seg in retained}
+                idx = 0
+                for cand in unrepresented:
+                    idx += 1
+                    while idx in used_sequence:
+                        idx += 1
                     seg = SwingSegment(
                         owner_id=video.owner_id,
                         video_id=video.id,
@@ -342,8 +361,13 @@ def run_export_job(export_id: str) -> dict[str, Any]:
         if not exp:
             return {"status": "not_found", "export_id": export_id}
 
-        exp.state = "processing"
+        claim = db.execute(update(ExportJob).where(
+            ExportJob.id == export_id, ExportJob.state == "queued",
+        ).values(state="processing"))
         db.commit()
+        if getattr(claim, "rowcount", 0) != 1:
+            db.refresh(exp)
+            return {"status": exp.state, "export_id": export_id}
 
         try:
             with tempfile.TemporaryDirectory(prefix=f"gsl_exp_{exp.id[:8]}_") as tmp_dir:
@@ -356,7 +380,7 @@ def run_export_job(export_id: str) -> dict[str, Any]:
                     if not seg or seg.owner_id != exp.owner_id:
                         continue
                     vid = db.get(Video, seg.video_id)
-                    if not vid:
+                    if not vid or vid.owner_id != exp.owner_id:
                         continue
                     if vid.id not in downloaded_videos:
                         src_key = vid.proxy_storage_key or vid.storage_key

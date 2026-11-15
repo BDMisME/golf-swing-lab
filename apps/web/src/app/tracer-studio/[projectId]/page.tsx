@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { apiFetch } from "@/lib/api";
+import type { SwingFrameTimeline } from "@/lib/media-clock";
 import { useParams, useRouter } from "next/navigation";
 import React, { useCallback, useEffect, useState } from "react";
 import TracerCanvasEditor, {
@@ -25,6 +27,7 @@ import {
 } from "../../../lib/tracer/transforms";
 import type {
   AudioMode,
+  CanonicalTrackPoint,
   ExportAspectRatio,
   RenderRecipeV1,
   TrackType,
@@ -38,6 +41,11 @@ export default function TracerStudioProjectPage() {
   const router = useRouter();
   const rawProjectId = String(params?.projectId || "");
 
+  const [timeline, setTimeline] = useState<SwingFrameTimeline | null>(null);
+  const [assistAnchors, setAssistAnchors] = useState<Array<{ source_pts_us: number; x_norm: number; y_norm: number }>>([]);
+  const [assistPreview, setAssistPreview] = useState<CanonicalTrackPoint[] | null>(null);
+  const [analysisJobId, setAnalysisJobId] = useState<string | null>(null);
+  const [returnToSession, setReturnToSession] = useState(false);
   const [project, setProject] = useState<TracerProjectDetail | null>(null);
   const [presets, setPresets] = useState<RenderRecipeV1[]>([]);
   const [models, setModels] = useState<TracerModelItem[]>([]);
@@ -81,9 +89,9 @@ export default function TracerStudioProjectPage() {
         const segId = rawProjectId.slice(4);
         projData = await createOrGetTracerProject({
           segment_id: segId,
-          auto_analyze: true,
+          auto_analyze: false,
         });
-        router.replace(`/tracer-studio/${projData.id}`);
+        router.replace(`/tracer-studio/${projData.id}${window.location.search}`);
       } else {
         try {
           projData = await getTracerProjectDetail(rawProjectId);
@@ -91,7 +99,7 @@ export default function TracerStudioProjectPage() {
           // 若傳入為 segment_id，自動建立對應專案
           projData = await createOrGetTracerProject({
             segment_id: rawProjectId,
-            auto_analyze: true,
+            auto_analyze: false,
           });
         }
       }
@@ -110,11 +118,14 @@ export default function TracerStudioProjectPage() {
       );
       setPresets(presetRes.presets || []);
       setModels(modelRes.models || []);
+      const query = new URLSearchParams(window.location.search);
+      setReturnToSession(query.get("from") === "session");
+      const resumePts = Number(query.get("pts"));
       const defaultPts =
         projData.anchors?.impact_pts_us ||
         projData.clip_start_pts_us ||
         0;
-      setCurrentPtsUs(defaultPts);
+      setCurrentPtsUs(resumePts >= projData.clip_start_pts_us && resumePts <= projData.clip_end_pts_us ? resumePts : defaultPts);
     } catch (err: any) {
       setErrorMsg(err?.message || "無法載入 Golf Tracer Studio 專案");
     } finally {
@@ -134,6 +145,51 @@ export default function TracerStudioProjectPage() {
     }
   }, []);
 
+  const segmentId = project?.segment_id;
+  const currentExportId = latestExport?.id;
+  const currentExportState = latestExport?.state;
+  useEffect(() => {
+    const controller = new AbortController();
+    setTimeline(null);
+    if (segmentId && videoSourceMode === "ORIGINAL") {
+      apiFetch<SwingFrameTimeline>(`/api/swings/${segmentId}/frame-timeline?source=original`, { signal: controller.signal })
+        .then((data) => { if (!controller.signal.aborted) setTimeline(data); })
+        .catch(() => {});
+    }
+    return () => controller.abort();
+  }, [segmentId, videoSourceMode]);
+
+  useEffect(() => {
+    if (!currentExportId || !["queued", "running"].includes(currentExportState ?? "")) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      apiFetch<TracerExportItem>(`/api/tracer/exports/${currentExportId}`, { signal: controller.signal })
+        .then((item) => { if (!controller.signal.aborted) setLatestExport(item); })
+        .catch(() => {});
+    }, 1500);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [currentExportId, currentExportState]);
+
+  const projectId = project?.id;
+  useEffect(() => {
+    if (!analysisJobId || !projectId) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(async () => {
+      try {
+        const job = await apiFetch<{ state: string; error_message?: string }>(`/api/tracer/jobs/${analysisJobId}`, { signal: controller.signal });
+        if (controller.signal.aborted || ["queued", "running"].includes(job.state)) return;
+        setAnalysisJobId(null);
+        if (job.state === "failed") setErrorMsg(job.error_message || "追蹤未完成，請查看原片後重試");
+        setProject(await getTracerProjectDetail(projectId));
+      } catch {
+        if (!controller.signal.aborted) setErrorMsg("無法取得追蹤進度");
+      }
+    }, 1500);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [analysisJobId, projectId]);
+
+  const canEdit = timeline?.clock === "observed_pts" && videoSourceMode === "ORIGINAL";
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 4000);
@@ -147,15 +203,12 @@ export default function TracerStudioProjectPage() {
       const res = await analyzeTracerProject(project.id, {
         run_swing_tracer: true,
         run_shot_tracer: true,
-        run_sync: true,
+        run_sync: false,
       });
-      if (res.project) {
-        setProject(res.project);
-      } else {
-        const refreshed = await getTracerProjectDetail(project.id);
-        setProject(refreshed);
-      }
-      showToast("已完成原始高解析影片雙軌重新掃描（套用當前 Studio 錨點）");
+      if (res.job_state === "failed") throw new Error("追蹤未能開始，請稍後重試");
+      if (res.project) setProject(res.project);
+      if (["queued", "running"].includes(res.job_state)) setAnalysisJobId(res.job_id);
+      showToast(res.job_state === "completed" ? "已完成原片掃描" : "已送出原片掃描");
     } catch (err: any) {
       setErrorMsg(err?.message || "重新分析失敗");
     } finally {
@@ -169,7 +222,10 @@ export default function TracerStudioProjectPage() {
     x_norm?: number;
     y_norm?: number;
   }) => {
-    if (!project) return;
+    if (!project || !canEdit) {
+      setErrorMsg("原片影格時間碼不可用，暫時只能預覽。");
+      return;
+    }
     const prevRev =
       activeTrackType === "club_head"
         ? project.active_swing_revision
@@ -179,6 +235,7 @@ export default function TracerStudioProjectPage() {
     try {
       const updated = await applyTracerManualEdits(project.id, {
         track_type: activeTrackType,
+        expected_revision: prevRev,
         edits: [
           {
             op: op.op,
@@ -268,7 +325,10 @@ export default function TracerStudioProjectPage() {
     kind: "launch" | "apex" | "landing",
     xyNorm: [number, number]
   ) => {
-    if (!project) return;
+    if (!project || !canEdit) {
+      setErrorMsg("原片影格時間碼不可用，暫時只能預覽。");
+      return;
+    }
     const prevShotRev = project.active_shot_revision;
     setBusy(true);
     setErrorMsg(null);
@@ -341,7 +401,10 @@ export default function TracerStudioProjectPage() {
       | "finish_pts_us"
       | "launch_pts_us"
   ) => {
-    if (!project) return;
+    if (!project || !canEdit) {
+      setErrorMsg("原片影格時間碼不可用，暫時只能預覽。");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -439,6 +502,53 @@ export default function TracerStudioProjectPage() {
     }
   };
 
+  const collectAssistAnchor = (pts: number, x: number, y: number) => {
+    if (!canEdit || !timeline) return;
+    const nearest = timeline.frame_pts_us.reduce((best, next) => Math.abs(next - pts) < Math.abs(best - pts) ? next : best, Infinity);
+    if (Math.abs(nearest - pts) > 500) {
+      setErrorMsg("請先用前一格或後一格停在原片影格，再點選清楚可見的桿頭。");
+      return;
+    }
+    setAssistPreview(null);
+    setAssistAnchors((previous) => [...previous.filter((a) => a.source_pts_us !== nearest), {
+      source_pts_us: nearest, x_norm: x, y_norm: y,
+    }].slice(-3));
+  };
+
+  const requestAssistance = async (apply: boolean) => {
+    if (!project || !canEdit || !assistAnchors.length) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const result = await apiFetch<{ points: CanonicalTrackPoint[]; proposed_count: number; project?: TracerProjectDetail }>(
+        `/api/tracer/projects/${project.id}/assist`, {
+          method: "POST",
+          body: JSON.stringify({ anchors: assistAnchors, expected_revision: project.active_swing_revision, apply }),
+        },
+      );
+      if (result.project) {
+        setUndoStack((previous) => [...previous, {
+          trackType: "club_head", fromRev: project.active_swing_revision, toRev: result.project!.active_swing_revision,
+        }]);
+        setRedoStack([]);
+        setProject(result.project);
+        setAssistPreview(null);
+        setAssistAnchors([]);
+        setToolMode("inspect");
+        showToast("已保存人工引導修訂");
+      } else {
+        setAssistPreview(result.points);
+        showToast(result.proposed_count > 0
+          ? `找到 ${result.proposed_count} 個局部推估點，請逐幀確認。`
+          : "附近影格無可靠追蹤點，目前只有人工點。");
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || "暫時無法產生候選軌跡");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleTriggerExport = async () => {
     if (!project) return;
     setExporting(true);
@@ -450,10 +560,10 @@ export default function TracerStudioProjectPage() {
         fps: exportFps,
         audio_mode: audioMode,
         recipe_override: project.recipe,
-        run_sync: true,
+        run_sync: false,
       });
       setLatestExport(expRes);
-      showToast("特效 MP4 與 .tracer.json Sidecar 匯出完成！");
+      showToast(expRes.state === "completed" ? "短片與來源紀錄已完成" : expRes.state === "failed" ? "匯出失敗，請查看錯誤" : "已送出匯出，可在匯出中心查看");
     } catch (err: any) {
       setErrorMsg(err?.message || "匯出特效影片失敗");
     } finally {
@@ -506,10 +616,10 @@ export default function TracerStudioProjectPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 px-4 py-3 rounded-2xl">
           <div className="flex items-center gap-3">
             <Link
-              href={`/swings/${project.segment_id}`}
+              href={returnToSession && project.session_id ? `/sessions/${project.session_id}#swing-${project.segment_id}` : `/swings/${project.segment_id}`}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium"
             >
-              ← 返回單球分析
+              {returnToSession ? "← 返回場次" : "← 返回單球"}
             </Link>
             <div>
               <h1
@@ -602,27 +712,53 @@ export default function TracerStudioProjectPage() {
               clipStartPtsUs={project.clip_start_pts_us}
               clipEndPtsUs={project.clip_end_pts_us}
               currentPtsUs={currentPtsUs}
+              playbackOriginPtsUs={timeline?.playback_origin_pts_us ?? 0}
               onPtsUsChange={setCurrentPtsUs}
               isPlaying={isPlaying}
               onPlayingChange={setIsPlaying}
               recipe={project.recipe}
               previewAspect={previewAspect}
-              swingPoints={swingPts}
+              swingPoints={assistPreview ?? swingPts}
               shotPoints={shotPts}
               topPtsUs={project.anchors?.top_pts_us ?? null}
               impactPtsUs={project.anchors?.impact_pts_us ?? null}
               activeTrackType={activeTrackType}
-              toolMode={toolMode}
+              toolMode={canEdit ? toolMode : "inspect"}
               showAnchorPoints={showAnchorPoints}
               onPointEdit={handlePointEdit}
+              onAssistAnchor={collectAssistAnchor}
               onSpatialAnchorSet={handleSpatialAnchorSet}
             />
 
+            {!canEdit && <p className="text-xs text-amber-300">目前只能預覽。逐幀標註需可驗證的原片時間碼。</p>}
+            {analysisJobId && <p role="status" className="text-xs text-slate-300">原片追蹤處理中…</p>}
+            {project.metadata_json?.assist_enabled === true && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-700 p-3 text-sm">
+                <button type="button" disabled={!canEdit || busy} onClick={() => {
+                  setActiveTrackType("club_head");
+                  setIsPlaying(false);
+                  setToolMode("assist_anchor");
+                }} className="min-h-11 rounded bg-slate-800 px-3 disabled:opacity-50">選引導點</button>
+                <span>已選 {assistAnchors.length}/3 個影格</span>
+                <button type="button" disabled={!assistAnchors.length || busy} onClick={() => requestAssistance(false)}
+                  className="min-h-11 rounded bg-slate-800 px-3 disabled:opacity-50">檢視候選</button>
+                <button type="button" disabled={!assistPreview || busy} onClick={() => requestAssistance(true)}
+                  className="min-h-11 rounded bg-emerald-800 px-3 disabled:opacity-50">採用修訂</button>
+                <button type="button" onClick={() => { setAssistAnchors([]); setAssistPreview(null); setToolMode("inspect"); }}
+                  className="min-h-11 rounded bg-slate-800 px-3">清除</button>
+                <p className="w-full text-xs text-slate-300">逐幀點選可見桿頭。候選為局部光流推估，遮擋時請保留空白。</p>
+              </div>
+            )}
+            {timeline?.source === "original" && timeline.presentation_fps_p50 != null && (
+              <p className="text-xs text-slate-400">
+                片段呈現取樣約 {timeline.presentation_fps_p50} fps · 拍攝幀率未驗證
+              </p>
+            )}
             <TracerTimeline
               clipStartPtsUs={project.clip_start_pts_us}
               clipEndPtsUs={project.clip_end_pts_us}
               currentPtsUs={currentPtsUs}
-              fps={project.geometry.fps || 60}
+              timeline={timeline}
               isPlaying={isPlaying}
               onPlayingChange={setIsPlaying}
               onPtsUsChange={setCurrentPtsUs}

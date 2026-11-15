@@ -2,21 +2,23 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import Depends, Request
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from apps.api.config import get_settings
 from apps.api.db import get_db
-from apps.api.models import AuditEvent, User, UserSetting
+from apps.api.models import AuditEvent, BrowserSession, User, UserSetting
 
 ph = PasswordHasher()
 SESSION_COOKIE_NAME = "gsl_session"
+SESSION_TTL_SECONDS = 7 * 86400
 
 
 class APIError(Exception):
@@ -49,7 +51,7 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
-def create_session_token(user: User, ttl_seconds: int = 86400 * 7) -> str:
+def create_session_token(user: User, ttl_seconds: int = SESSION_TTL_SECONDS) -> str:
     settings = get_settings()
     payload = {
         "sub": user.id,
@@ -122,24 +124,67 @@ def ensure_default_admin(db: Session) -> User:
     return admin
 
 
+def _session_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_browser_session(db: Session, user: User) -> str:
+    now = int(time.time())
+    db.execute(delete(BrowserSession).where(BrowserSession.expires_at <= now))
+    token = secrets.token_urlsafe(32)
+    db.add(BrowserSession(token_hash=_session_digest(token), user_id=user.id, expires_at=now + SESSION_TTL_SECONDS))
+    return token
+
+
+def revoke_browser_session(db: Session, token: str | None) -> None:
+    if token:
+        db.execute(delete(BrowserSession).where(BrowserSession.token_hash == _session_digest(token)))
+
+
+def verify_browser_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    settings = get_settings()
+    trusted = {settings.app_base_url.rstrip("/"), *settings.cors_origins}
+    if (origin is not None and origin not in trusted) or (
+        origin is None and request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
+    ):
+        raise APIError(403, "UNTRUSTED_ORIGIN", "此網站無權變更您的練習資料")
+
+
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
-    """從 HttpOnly Cookie、Authorization Bearer Header 或媒體簽章 Query 驗證當前使用者。"""
-    token: str | None = None
+    """透過可撤銷的瀏覽器工作階段或 CLI Bearer 憑證驗證身分。"""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
-        token = auth_header.removeprefix("Bearer ").strip()
-    if not token:
+        payload = decode_session_token(auth_header.removeprefix("Bearer ").strip())
+        user_id = str(payload.get("sub"))
+    else:
         token = request.cookies.get(SESSION_COOKIE_NAME)
-    if not token:
-        token = request.query_params.get("token")
+        if not token:
+            raise APIError(401, "AUTH_REQUIRED", "請先登入以存取此資源")
+        session = db.get(BrowserSession, _session_digest(token))
+        if session is None or session.expires_at <= int(time.time()):
+            raise APIError(401, "AUTH_TOKEN_EXPIRED", "登入憑證已過期，請重新登入")
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            verify_browser_origin(request)
+        user_id = session.user_id
 
-    if not token:
-        raise APIError(401, "AUTH_REQUIRED", "請先登入以存取此資源")
-
-    payload = decode_session_token(token)
-    user = db.get(User, str(payload.get("sub")))
+    user = db.get(User, user_id)
     if not user:
         raise APIError(401, "AUTH_USER_NOT_FOUND", "使用者帳戶不存在或已停用")
+    return user
+
+
+def require_admin(user: User = Depends(get_current_user)) -> User:
+    if user.role != "admin":
+        raise APIError(403, "ADMIN_REQUIRED", "需要管理員權限")
+    return user
+
+
+def require_golden_reviewer(user: User = Depends(get_current_user)) -> User:
+    if not get_settings().golden_audit_enabled:
+        raise APIError(404, "AUDIT_UNAVAILABLE", "此環境未開放 Golden Set 標註")
+    if user.role not in {"admin", "reviewer"}:
+        raise APIError(403, "REVIEWER_REQUIRED", "需要 Golden Set 標註權限")
     return user
 
 

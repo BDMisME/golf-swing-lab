@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import SessionSwingComparison, { type SwingAlignment } from "@/components/SessionSwingComparison";
 import { useParams, useRouter } from "next/navigation";
 import {
   API_BASE_URL,
   apiFetch,
   formatCoverageStatus,
   formatMsToTimestamp,
-  getAuthToken,
   SwingSegmentItem,
 } from "@/lib/api";
 
@@ -24,7 +24,7 @@ export default function SessionDetailPage() {
     "posture" | "tempo" | "finish" | "ig"
   >("posture");
   const [compareIds, setCompareIds] = useState<[string, string]>(["", ""]);
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
+  const [alignment, setAlignment] = useState<SwingAlignment>("natural");
   const [manualStartMs, setManualStartMs] = useState(1000);
   const [manualEndMs, setManualEndMs] = useState(4200);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
@@ -39,17 +39,25 @@ export default function SessionDetailPage() {
       setSessionData(s);
 
       if (s.videos && s.videos.length > 0) {
-        const firstVid = s.videos[0];
-        const swRes = await apiFetch<{ items: SwingSegmentItem[] }>(
-          `/api/videos/${firstVid.id}/swings`
+        const results = await Promise.allSettled(
+          s.videos.map((video: { id: string }) =>
+            apiFetch<{ items: SwingSegmentItem[] }>(`/api/videos/${video.id}/swings`)
+          )
         );
-        const list = swRes.items || [];
+        const list = results.flatMap((entry) => entry.status === "fulfilled" ? entry.value.items || [] : []);
         setSwings(list);
-        if (list.length >= 2 && (!compareIds[0] || !compareIds[1])) {
-          setCompareIds([list[0].id, list[1].id]);
-        } else if (list.length === 1 && !compareIds[0]) {
-          setCompareIds([list[0].id, list[0].id]);
-        }
+        const query = new URLSearchParams(window.location.search);
+        const [left, right] = (query.get("compare") || "").split(",");
+        const exists = (id: string) => list.some((swing) => swing.id === id);
+        setCompareIds((previous) => {
+          const first = exists(left) ? left : exists(previous[0]) ? previous[0] : list[0]?.id || "";
+          const second = exists(right) && right !== first ? right
+            : exists(previous[1]) && previous[1] !== first ? previous[1]
+            : list.find((swing) => swing.id !== first)?.id || "";
+          return [first, second];
+        });
+        const mode = query.get("align");
+        if (mode === "top" || mode === "impact" || mode === "natural") setAlignment(mode);
       }
 
       // 立即解鎖時間軸與切球清單渲染！
@@ -67,13 +75,9 @@ export default function SessionDetailPage() {
       }
       setLoading(false);
     }
-  }, [sessionId, router, compareIds]);
+  }, [sessionId, router]);
 
   useEffect(() => {
-    if (!getAuthToken()) {
-      router.push("/login");
-      return;
-    }
     loadAll();
   }, [loadAll, router]);
 
@@ -173,6 +177,15 @@ export default function SessionDetailPage() {
 
   const primaryVideo = sessionData.videos?.[0];
   const durationMs = Math.max(1000, primaryVideo?.duration_ms || 16000);
+  const selectComparison = (ids: [string, string], mode = alignment) => {
+    setCompareIds(ids);
+    setAlignment(mode);
+    const url = new URL(window.location.href);
+    url.searchParams.set("compare", ids.join(","));
+    url.searchParams.set("align", mode);
+    window.history.replaceState(null, "", url);
+  };
+
   const swingA = swings.find((s) => s.id === compareIds[0]);
   const swingB = swings.find((s) => s.id === compareIds[1]);
   const currentRankList: any[] = report?.rankings?.[rankingTab] || [];
@@ -533,6 +546,7 @@ export default function SessionDetailPage() {
             return (
               <div
                 key={sw.id}
+                id={`swing-${sw.id}`}
                 className="flex flex-col justify-between rounded-xl border border-gray-800 bg-black/40 p-4"
               >
                 <div>
@@ -590,7 +604,7 @@ export default function SessionDetailPage() {
                       單球詳情與軌跡 &rarr;
                     </Link>
                     <Link
-                      href={`/tracer-studio/seg_${sw.id}`}
+                      href={`/tracer-studio/seg_${sw.id}?from=session`}
                       data-testid={`session-open-tracer-${sw.id}`}
                       className="rounded-lg bg-sky-500/20 border border-sky-500/40 px-2.5 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500 hover:text-white transition"
                     >
@@ -723,7 +737,7 @@ export default function SessionDetailPage() {
                           <button
                             type="button"
                             onClick={() => {
-                              setCompareIds([segId, compareIds[1] || segId]);
+                              selectComparison([segId, compareIds[1] === segId ? "" : compareIds[1]]);
                               const el = document.getElementById("comparison-section");
                               if (el) el.scrollIntoView({ behavior: "smooth" });
                             }}
@@ -756,7 +770,7 @@ export default function SessionDetailPage() {
                             autoPlay
                             loop
                             className="aspect-video w-full max-h-72 rounded-lg"
-                            src={`${API_BASE_URL}/api/videos/${vidId}/stream?token=${encodeURIComponent(getAuthToken() || "")}#t=${(item.start_ms / 1000).toFixed(2)},${(item.end_ms / 1000).toFixed(2)}`}
+                            src={`${API_BASE_URL}/api/videos/${vidId}/stream#t=${(item.start_ms / 1000).toFixed(2)},${(item.end_ms / 1000).toFixed(2)}`}
                           />
                         </div>
                       </div>
@@ -772,7 +786,7 @@ export default function SessionDetailPage() {
         </section>
 
       {/* 雙球同步對照比較器 (2-Swing Comparison) */}
-      {swings.length >= 1 && (
+      {swings.length >= 2 && (
         <section id="comparison-section" className="rounded-2xl border border-gray-800 bg-[#0d141a] p-5 space-y-4">
           <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
             <div>
@@ -786,7 +800,8 @@ export default function SessionDetailPage() {
             <div className="flex items-center gap-2 text-xs">
               <select
                 value={compareIds[0]}
-                onChange={(e) => setCompareIds([e.target.value, compareIds[1]])}
+                aria-label="基準球"
+                onChange={(e) => selectComparison([e.target.value, compareIds[1]])}
                 className="rounded-lg border border-gray-700 bg-black/50 px-2.5 py-1.5 text-white"
               >
                 {swings.map((s) => (
@@ -798,7 +813,8 @@ export default function SessionDetailPage() {
               <span className="text-gray-500">vs</span>
               <select
                 value={compareIds[1]}
-                onChange={(e) => setCompareIds([compareIds[0], e.target.value])}
+                aria-label="對照球"
+                onChange={(e) => selectComparison([compareIds[0], e.target.value])}
                 className="rounded-lg border border-gray-700 bg-black/50 px-2.5 py-1.5 text-white"
               >
                 {swings.map((s) => (
@@ -810,53 +826,10 @@ export default function SessionDetailPage() {
             </div>
           </div>
 
-          {/* 雙球慢動作控制列 */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-800 bg-black/60 p-3 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="text-gray-400 font-semibold">雙球播放速度:</span>
-              {[
-                { label: "1.0x 原速", val: 1.0 },
-                { label: "0.5x 慢速", val: 0.5 },
-                { label: "0.25x 超慢動作", val: 0.25 },
-              ].map((sp) => (
-                <button
-                  key={sp.val}
-                  type="button"
-                  onClick={() => {
-                    setPlaybackSpeed(sp.val);
-                    const vids = document.querySelectorAll<HTMLVideoElement>(".compare-video");
-                    vids.forEach((v) => {
-                      v.playbackRate = sp.val;
-                    });
-                  }}
-                  className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-                    playbackSpeed === sp.val
-                      ? "bg-emerald-500 text-black shadow-sm"
-                      : "border border-gray-700 bg-black/40 text-gray-300 hover:border-gray-500"
-                  }`}
-                >
-                  {sp.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const vids = document.querySelectorAll<HTMLVideoElement>(".compare-video");
-                  const allPaused = Array.from(vids).every((v) => v.paused);
-                  vids.forEach((v) => {
-                    if (allPaused) v.play();
-                    else v.pause();
-                  });
-                }}
-                className="rounded-lg border border-emerald-600 bg-emerald-950/40 px-3 py-1 font-semibold text-emerald-400 hover:bg-emerald-900/50"
-              >
-                ▶/⏸ 雙球同步播放 / 暫停
-              </button>
-            </div>
-          </div>
+          {swingA && swingB && swingA.id !== swingB.id && (
+            <SessionSwingComparison a={swingA} b={swingB} alignment={alignment}
+              onAlignment={(mode) => selectComparison(compareIds, mode)} />
+          )}
 
           {swingA && swingB && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -873,28 +846,6 @@ export default function SessionDetailPage() {
                       綜合 {sw.overall_score ?? "N/A"} 分
                     </span>
                   </div>
-                  {(() => {
-                    const targetVideo = sessionData?.videos?.find((v: any) => v.id === sw.video_id) || primaryVideo;
-                    if (!targetVideo) return null;
-                    return (
-                      <video
-                        controls
-                        playsInline
-                        muted
-                        preload="auto"
-                        onLoadedMetadata={(e) => {
-                          e.currentTarget.currentTime = sw.start_ms / 1000;
-                        }}
-                        onTimeUpdate={(e) => {
-                          if (e.currentTarget.currentTime >= sw.end_ms / 1000) {
-                            e.currentTarget.currentTime = sw.start_ms / 1000;
-                          }
-                        }}
-                        src={`${API_BASE_URL}/api/videos/${targetVideo.id}/stream?token=${encodeURIComponent(getAuthToken() || "")}#t=${(sw.start_ms / 1000).toFixed(2)},${(sw.end_ms / 1000).toFixed(2)}`}
-                        className="compare-video aspect-video w-full rounded-lg border border-gray-800 bg-black object-contain"
-                      />
-                    );
-                  })()}
                   <div className="space-y-1.5 text-xs">
                     {Object.entries(sw.subscores || {})
                       .filter(

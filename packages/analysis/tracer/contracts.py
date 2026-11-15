@@ -99,6 +99,7 @@ class CanonicalTrackPoint(BaseModel):
     phase: str = "unknown"
     model_id: str | None = None
     evidence_frame_sha256: str | None = None
+    linked_pts_us: int | None = Field(default=None, ge=0)
     occlusion_state: OcclusionState = OcclusionState.VISIBLE
     uncertainty_px: float = Field(default=0.0, ge=0.0)
     error_flags: list[str] = Field(default_factory=list)

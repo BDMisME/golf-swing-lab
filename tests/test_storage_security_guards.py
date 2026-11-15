@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from apps.api.auth import APIError, create_session_token, hash_password
 from apps.api.db import Base, get_db
 from apps.api.main import api_error_handler, get_storage_file
-from apps.api.models import User
+from apps.api.models import ExportJob, PracticeSession, ReferenceSwing, TracerExportJob, User, Video, utcnow
 from packages.storage.s3_client import LocalStorageService
 
 
@@ -67,6 +67,23 @@ def test_storage_file_endpoint_idor_and_traversal_isolation(
             role="user",
         )
         db.add_all([owner_a, owner_b])
+        db.flush()
+        db.add(PracticeSession(id="sess1", owner_id=owner_a.id, title="fixture", date="2026-11-15"))
+        db.flush()
+        db.add_all([
+            Video(
+                id="vid1", owner_id=owner_a.id, session_id="sess1", ingest_status="ready",
+                storage_key="raw/user-a-001/sess1/vid1/clip.mp4", original_name="clip.mp4", mime="video/mp4",
+            ),
+            ExportJob(
+                owner_id=owner_a.id, storage_key="exports/user-a-001/exp1/out.mp4",
+                state="completed", expires_at=utcnow(),
+            ),
+            TracerExportJob(
+                owner_id=owner_a.id, mp4_storage_key="exports/tracer/user-a-001/texp1.mp4", state="completed",
+            ),
+            ReferenceSwing(club_type="7I", title="fixture", storage_key="references/7i/demo.mp4"),
+        ])
         db.commit()
         token_a = create_session_token(owner_a)
         token_b = create_session_token(owner_b)
@@ -75,6 +92,7 @@ def test_storage_file_endpoint_idor_and_traversal_isolation(
     storage_svc.put_bytes("exports/user-a-001/exp1/out.mp4", b"export-bytes-a", "video/mp4")
     storage_svc.put_bytes("exports/tracer/user-a-001/texp1.mp4", b"tracer-bytes-a", "video/mp4")
     storage_svc.put_bytes("references/7i/demo.mp4", b"ref-bytes", "video/mp4")
+    storage_svc.put_bytes("raw/user-a-001/orphan.mp4", b"unlinked-bytes", "video/mp4")
 
     test_app = FastAPI()
     test_app.add_exception_handler(APIError, api_error_handler)
@@ -97,6 +115,8 @@ def test_storage_file_endpoint_idor_and_traversal_isolation(
         assert client.get("/api/storage/file", params={"key": "exports/user-a-001/exp1/out.mp4"}, headers=hdr_a).status_code == 200
         assert client.get("/api/storage/file", params={"key": "exports/tracer/user-a-001/texp1.mp4"}, headers=hdr_a).status_code == 200
         assert client.get("/api/storage/file", params={"key": "references/7i/demo.mp4"}, headers=hdr_a).status_code == 200
+
+        assert client.get("/api/storage/file", params={"key": "raw/user-a-001/orphan.mp4"}, headers=hdr_a).status_code == 403
 
         # 3. User B 試圖跨帳戶存取 User A 檔案與未知私密鍵值必須被 403 攔截
         hdr_b = {"Authorization": f"Bearer {token_b}"}

@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, getAuthToken } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
 import { buildAuthenticatedMediaUrl } from "@/lib/tracer/transforms";
+import type { TracerExportItem } from "@/lib/tracer/types";
 
 export default function ExportsPage() {
   const router = useRouter();
@@ -12,8 +13,17 @@ export default function ExportsPage() {
 
   const loadExports = useCallback(async () => {
     try {
-      const res = await apiFetch<{ items: any[] }>("/api/exports");
-      setExportsList(res.items || []);
+      const [res, tracer] = await Promise.allSettled([
+        apiFetch<{ items: any[] }>("/api/exports"),
+        apiFetch<{ exports: TracerExportItem[] }>("/api/tracer/exports"),
+      ]);
+      if (res.status === "rejected") throw res.reason;
+      setExportsList([
+        ...(res.value.items || []),
+        ...(tracer.status === "fulfilled" ? tracer.value.exports.map((item) => ({
+          ...item, layout: item.aspect_ratio, tracer: true,
+        })) : []),
+      ].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))));
     } catch (err: any) {
       if (String(err.message).includes("401")) {
         router.push("/login");
@@ -24,10 +34,6 @@ export default function ExportsPage() {
   }, [router]);
 
   useEffect(() => {
-    if (!getAuthToken()) {
-      router.push("/login");
-      return;
-    }
     loadExports();
   }, [loadExports, router]);
 
@@ -74,7 +80,7 @@ export default function ExportsPage() {
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-bold text-white">
-                        {exp.layout === "9:16"
+                        {exp.tracer ? `軌跡短片 · ${exp.layout}` : exp.layout === "9:16"
                           ? "9:16 直式社群合輯 (720x1280)"
                           : "原始比例精選短片"}
                       </span>
@@ -97,7 +103,7 @@ export default function ExportsPage() {
                   <div>
                     {st === "completed" ? (
                       <a
-                        href={buildAuthenticatedMediaUrl(`/api/exports/${exp.id}/download`)}
+                        href={buildAuthenticatedMediaUrl(exp.download_url ?? `/api/exports/${exp.id}/download`)}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-block rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"

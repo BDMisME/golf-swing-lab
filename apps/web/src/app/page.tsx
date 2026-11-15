@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { apiFetch, getAuthToken, clearAuthToken, PracticeSession } from "@/lib/api";
+import { apiFetch, PracticeSession } from "@/lib/api";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -12,11 +12,6 @@ export default function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const token = getAuthToken();
-    if (!token) {
-      router.push("/login");
-      return;
-    }
     apiFetch<{ items: PracticeSession[] }>("/api/sessions")
       .then((res) => {
         setSessions(res.items || []);
@@ -104,7 +99,6 @@ export default function DashboardPage() {
           <div className="flex gap-2">
             <button
               onClick={() => {
-                clearAuthToken();
                 router.push("/login");
               }}
               className="rounded-lg bg-red-800/80 hover:bg-red-700 px-3 py-1.5 font-medium text-white transition"

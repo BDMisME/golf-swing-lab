@@ -5,9 +5,11 @@ Golf Tracer Studio R4 — Segment & Event Context Resolver (`segment_context.py`
 """
 
 from dataclasses import dataclass, field
+import tempfile
 from pathlib import Path
 from typing import Any
 
+from apps.api.config import get_settings
 from packages.analysis.tracer.media_clock import (
     MediaClockTimeline,
     build_rational_cfr_timeline,
@@ -112,20 +114,26 @@ def _resolve_local_video_path(
 
     try:
         storage = get_storage_service()
-        # 1. 優先檢查本地磁碟物件儲存目錄
-        if hasattr(storage, "local_service"):
-            local_p = storage.local_service._resolve(source_storage_key)
+        local = getattr(storage, "local_service", storage)
+        if hasattr(local, "_resolve"):
+            local_p = local._resolve(source_storage_key)
             if local_p.exists() and local_p.stat().st_size > 0:
                 return local_p
-        # 2. 若存於 S3/MinIO，下載至本地快取路徑後回傳
-        safe_rel = str(source_storage_key).strip("/")
-        cache_dir = Path(getattr(storage.local_service, "base_dir", "/tmp/gsl_storage_cache")) / "_tracer_media_cache"
+            cache_dir = Path(getattr(local, "base_dir", get_settings().local_storage_dir)) / "_tracer_media_cache"
+        else:
+            cache_dir = Path(get_settings().local_storage_dir) / "_tracer_media_cache"
+        safe_rel = Path(source_storage_key)
+        if safe_rel.is_absolute() or ".." in safe_rel.parts:
+            raise ValueError("無效的原片儲存鍵")
         cached_p = cache_dir / safe_rel
         if cached_p.exists() and cached_p.stat().st_size > 0:
             return cached_p
-        downloaded = storage.download_to_path(source_storage_key, cached_p)
-        if downloaded.exists() and downloaded.stat().st_size > 0:
-            return downloaded
+        cached_p.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cached_p.parent) as staging:
+            downloaded = storage.download_to_path(source_storage_key, Path(staging) / cached_p.name)
+            if downloaded.exists() and downloaded.stat().st_size > 0:
+                downloaded.replace(cached_p)
+                return cached_p
     except Exception:
         pass
 

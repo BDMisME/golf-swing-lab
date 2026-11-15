@@ -11,6 +11,12 @@ class UserOut(BaseModel):
     email: str
     username: str
     role: str
+    can_review_golden: bool = False
+    can_import_local_reference: bool = False
+
+
+class AuthMeResponse(BaseModel):
+    user: UserOut
 
 
 class LoginResponse(BaseModel):

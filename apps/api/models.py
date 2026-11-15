@@ -48,6 +48,16 @@ class User(Base):
     )
 
 
+class BrowserSession(Base):
+    __tablename__ = "browser_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
 class UserSetting(Base):
     """個人設定與 Server-Side LLM Provider 設定 (`user_settings`)。"""
 
@@ -236,6 +246,18 @@ class AnalysisJob(Base):
     )
 
     video: Mapped["Video"] = relationship(back_populates="jobs")
+
+
+class JobDispatch(Base):
+    __tablename__ = "job_dispatches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    queue: Mapped[str] = mapped_column(String(64), nullable=False)
+    operation: Mapped[str] = mapped_column(String(255), nullable=False)
+    arguments: Mapped[list[Any]] = mapped_column(JSON, nullable=False)
+    timeout: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
 
 class SwingSegment(Base):
@@ -687,6 +709,7 @@ class TracerExportJob(Base):
     output_width: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_height: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     has_audio_stream: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    clip_snapshots_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     recipe_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     parity_report_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     sidecar_payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

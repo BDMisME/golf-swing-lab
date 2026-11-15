@@ -1,5 +1,11 @@
 # IMPLEMENTATION_STATE.md — 專案實作狀態與中斷恢復紀錄
 
+## vNext / R5 首輪實作（2026-11-15）
+
+- 已交付 P0 權限與資料保全、P1 復盤工作流與分批拆解、P2 人工引導追蹤的第一批程式與驗收。使用方法、部署差異與未關閉項目詳見 [實作與驗證](docs/VNEXT_R5_IMPLEMENTATION.md)。
+- 資料庫 head 為 `0006_job_dispatch_outbox`。Web、API、Worker 需一起更新，瀏覽器需重新登入。P2 輔助功能預設關閉，以 `ENABLE_TRACER_ASSIST=true` 試用。
+- 真實裝置、新版 WebKit parity、完整 MinIO 與硬體盲測仍待驗證。Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。
+
 ## vNext / R5 深度審查與改版計畫（2026-11-15）
 
 - 靜態審查基準為 `d7d7ccc`。已記錄媒體憑證、示範與 Golden Set 權限、重掃保全、匯出輸入固定及 API 合約落差。

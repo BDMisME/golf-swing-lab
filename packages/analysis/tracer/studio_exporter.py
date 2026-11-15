@@ -21,6 +21,8 @@ import subprocess
 import tempfile
 from typing import Any
 
+import cv2
+
 from packages.analysis.probe import probe_video_file
 from packages.analysis.tracer.compositor import (
     ParityCheckReport,
@@ -30,6 +32,7 @@ from packages.analysis.tracer.compositor import (
 from packages.analysis.tracer.contracts import (
     CanonicalTrackPoint,
     TrackQualitySummary,
+    TrackSourceType,
 )
 from packages.analysis.tracer.frame_reader import BoundedFrameReader, DecodedUprightFrame
 from packages.analysis.tracer.fx_schema import (
@@ -150,6 +153,14 @@ def export_single_tracer_clip(
         require_high_res=not allow_low_res_test,
     )
     all_track_pts = spec.swing_points + spec.shot_points
+    notices = []
+    if spec.recipe.swing_tracer.enabled and any("assisted_flow_v1" in p.error_flags for p in spec.swing_points):
+        notices.append("GUIDED ESTIMATE")
+    if spec.recipe.shot_tracer.enabled and any(
+        p.source_type in {TrackSourceType.ARTISTIC_ONLY, TrackSourceType.INTERPOLATED} for p in spec.shot_points
+    ):
+        notices.append("ILLUSTRATIVE BALL PATH")
+    notice = " / ".join(notices)
     reader_start_us = min([spec.start_pts_us] + [p.source_pts_us for p in all_track_pts])
     reader_end_us = max([spec.end_pts_us] + [p.source_pts_us for p in all_track_pts])
 
@@ -262,6 +273,12 @@ def export_single_tracer_clip(
                     top_pts_us=spec.top_pts_us,
                     impact_pts_us=spec.impact_pts_us,
                 )
+                if notice:
+                    scale = max(0.45, min(composed.shape[:2]) / 1100)
+                    (width, height), _ = cv2.getTextSize(notice, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+                    y = composed.shape[0] - 16
+                    cv2.rectangle(composed, (8, y - height - 8), (24 + width, y + 8), (12, 12, 12), -1)
+                    cv2.putText(composed, notice, (16, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (245, 245, 245), 2, cv2.LINE_AA)
                 proc.stdin.write(composed.tobytes())
         finally:
             proc.stdin.close()
@@ -364,6 +381,11 @@ def export_single_tracer_clip(
             "pix_fmt": "yuv420p",
         },
         "render_recipe": spec.recipe.model_dump(mode="json"),
+        "evidence_notices": notices,
+        "assisted_points": [
+            p.model_dump(mode="json") for p in spec.swing_points
+            if any(flag.startswith("assisted_") for flag in p.error_flags)
+        ],
         "swing_quality": spec.swing_quality.model_dump(mode="json"),
         "shot_quality": spec.shot_quality.model_dump(mode="json"),
         "parity_report": asdict(parity),

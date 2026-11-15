@@ -4,11 +4,9 @@ import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  API_BASE_URL,
   apiFetch,
   formatCoverageStatus,
   formatMsToTimestamp,
-  getAuthToken,
   ActionDifferenceItem,
   DeepInsightReportItem,
   SwingSegmentItem,
@@ -21,6 +19,8 @@ import { SwingComparisonPlayer } from "@/components/SwingComparisonPlayer";
  * 畫布計算 videoAspect、offsetX、offsetY，透過 toX 與 toY 進行 Letterbox 視訊真實畫面投影；
  * 支援 PGA 鉛線 (Tush Line) 姿態檢核與 bufferBefore (swing.start_ms - bufferBefore) 時間窗口邊界保護。
  */
+import { stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
+
 export default function SwingDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -28,6 +28,9 @@ export default function SwingDetailPage() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
+  const [timeline, setTimeline] = useState<SwingFrameTimeline | null>(null);
+  const presentedTime = useRef<number | null>(null);
+  const requestedTime = useRef<number | null>(null);
   const [swing, setSwing] = useState<SwingSegmentItem | null>(null);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -72,12 +75,39 @@ export default function SwingDetailPage() {
   }, [swingId, router]);
 
   useEffect(() => {
-    if (!getAuthToken()) {
-      router.push("/login");
-      return;
-    }
     loadSwing();
   }, [loadSwing, router]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setTimeline(null);
+    apiFetch<SwingFrameTimeline>(`/api/swings/${swingId}/frame-timeline`, { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setTimeline(data); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [swingId]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    requestedTime.current = null;
+    presentedTime.current = null;
+    if (!video || !("requestVideoFrameCallback" in video)) return;
+    let callback = 0;
+    const track = (_now: number, data: VideoFrameCallbackMetadata) => {
+      presentedTime.current = data.mediaTime;
+      callback = video.requestVideoFrameCallback(track);
+    };
+    const reset = () => { if (!video.paused) requestedTime.current = null; };
+    const seeked = () => { requestedTime.current = null; presentedTime.current = null; };
+    video.addEventListener("play", reset);
+    video.addEventListener("seeked", seeked);
+    callback = video.requestVideoFrameCallback(track);
+    return () => {
+      video.cancelVideoFrameCallback(callback);
+      video.removeEventListener("play", reset);
+      video.removeEventListener("seeked", seeked);
+    };
+  }, [swing?.id, timeline?.stream_url]);
 
   // 計算事件時間點映射
   const eventMap = useMemo(() => {
@@ -223,17 +253,14 @@ export default function SwingDetailPage() {
     }
   };
 
-  // 逐幀控制：依真實 30fps/60fps 步進，嚴格限制在 [start_ms, end_ms] 區間
   const stepFrame = (deltaFrames: number) => {
-    if (!videoRef.current || !swing) return;
-    // 預設 30fps 逐幀（每幀約 33.33ms）
-    const frameMs = 33.333;
-    const curSec = videoRef.current.currentTime;
-    const minSec = swing.start_ms / 1000;
-    const maxSec = swing.end_ms / 1000;
-    const nextSec = Math.max(minSec, Math.min(maxSec, curSec + (deltaFrames * frameMs) / 1000));
-    videoRef.current.currentTime = nextSec;
-    setCurrentMs(Math.round(nextSec * 1000));
+    const video = videoRef.current;
+    if (!video || !timeline) return;
+    const next = stepFrameTime(timeline, requestedTime.current ?? presentedTime.current ?? video.currentTime, deltaFrames);
+    if (next === null) return;
+    video.pause();
+    requestedTime.current = next;
+    video.currentTime = next;
   };
 
   const jumpToEvent = (timeMs: number) => {
@@ -462,7 +489,7 @@ export default function SwingDetailPage() {
             <span>👥 專業揮桿對照模式 (Comparison Mode)</span>
           </button>
           <Link
-            href={`/tracer-studio/seg_${swing.id}`}
+            href={`/tracer-studio/seg_${swing.id}?pts=${Math.round(currentMs * 1000)}`}
             data-testid="btn-open-tracer-studio"
             className="flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-bold bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white shadow-md transition"
           >
@@ -500,9 +527,7 @@ export default function SwingDetailPage() {
               playsInline
               preload="auto"
               crossOrigin="anonymous"
-              src={`${API_BASE_URL}/api/videos/${swing.video_id}/stream?token=${encodeURIComponent(
-                getAuthToken() || ""
-              )}#t=${(swing.start_ms / 1000).toFixed(2)},${(
+              src={`${timeline?.stream_url ?? `/api/videos/${swing.video_id}/stream`}#t=${(swing.start_ms / 1000).toFixed(2)},${(
                 swing.end_ms / 1000
               ).toFixed(2)}`}
               className="aspect-video w-full"
@@ -583,36 +608,45 @@ export default function SwingDetailPage() {
               </div>
 
               {/* 逐幀步進 */}
+              <span className="text-xs text-gray-400">
+                {timeline?.clock === "observed_pts"
+                  ? timeline.source === "proxy" ? "依代理影片影格步進" : "依原片影格步進"
+                  : "等待可用影格時間碼"}
+              </span>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => stepFrame(-5)}
+                  disabled={timeline?.clock !== "observed_pts"}
                   className="rounded-lg border border-gray-800 bg-black/60 px-2 py-1.5 text-gray-300 hover:border-gray-600 transition"
-                  title="後退 5 幀 (~167ms)"
+                  title="後退 5 幀"
                 >
                   &larr; -5f
                 </button>
                 <button
                   type="button"
                   onClick={() => stepFrame(-1)}
+                  disabled={timeline?.clock !== "observed_pts"}
                   className="rounded-lg border border-gray-700 bg-black/50 px-2 py-1.5 font-semibold text-white hover:border-cyan-500 transition"
-                  title="後退 1 幀 (~33ms)"
+                  title="後退 1 幀"
                 >
                   &larr; -1f
                 </button>
                 <button
                   type="button"
                   onClick={() => stepFrame(1)}
+                  disabled={timeline?.clock !== "observed_pts"}
                   className="rounded-lg border border-gray-700 bg-black/50 px-2 py-1.5 font-semibold text-white hover:border-cyan-500 transition"
-                  title="前進 1 幀 (~33ms)"
+                  title="前進 1 幀"
                 >
                   +1f &rarr;
                 </button>
                 <button
                   type="button"
                   onClick={() => stepFrame(5)}
+                  disabled={timeline?.clock !== "observed_pts"}
                   className="rounded-lg border border-gray-800 bg-black/60 px-2 py-1.5 text-gray-300 hover:border-gray-600 transition"
-                  title="前進 5 幀 (~167ms)"
+                  title="前進 5 幀"
                 >
                   +5f &rarr;
                 </button>

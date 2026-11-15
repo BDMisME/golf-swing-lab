@@ -1,5 +1,17 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## vNext / R5 實作回歸（2026-11-15）
+
+| 層級 | 實際證據 | 狀態 |
+| --- | --- | --- |
+| 後端指定回歸 | 活的隔離 PostgreSQL／Redis 與暫存 Local Storage。使用 `pytest` 跑 vNext 四個測試檔、儲存／Token／離線 LLM、R1/R2、R3/R4、Tracer、Golden Set、姿勢比較、評分與教練，共 117 項通過。含 SQLite 預覽、採用、回滾及 revision 衝突測試，另有生產路徑未驗證原片拒絕串流測試。 | `PASS` |
+| 前端 | `npm --prefix apps/web run lint`、`npm --prefix apps/web test`（10 項通過）、`npm --prefix apps/web run build`。 | `PASS` |
+| 設定與合約 | `mypy apps packages`（80 檔），指定 Ruff 檢查，OpenAPI 與 TypeScript 重新產生，既有 HTTP 操作及成功狀態比較。 | `PASS` |
+| Docker 服務整合 | PostgreSQL 16 migration 於 `0003` 與 head 往返。測試 DB 已提交但 API 尚未派送的情境，Redis 補派兩次只有一筆。MinIO 不在此證據範圍。 | `PASS` |
+| 同來源 HTTP smoke | 實際啟動 Next.js 正式建置與 FastAPI，使用隔離 PostgreSQL、Redis、Local Storage 和合成短片。驗證登入、Cookie、上傳、原片 206、場次刪除、舊 Cookie 撤銷。 | `PASS` |
+| 真實素材和裝置 | 未執行新版 iPhone Safari、10／30 分鐘實際斷線續傳、WebKit 像素比對或 120／240 fps 雙人標註盲測。 | `NOT_VALIDATED` |
+| MinIO 完整 Compose | Docker Hub 與 Quay 拉取映像失敗。 | `BLOCKED` |
+
 ## vNext / R5 審查基準（2026-11-15）
 
 - 靜態核對 `d7d7ccc` 的原始碼、資料表、已簽入的 OpenAPI、CI 及 [Round 30 接手說明書](SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md)。

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { API_BASE_URL, apiFetch, computeChunkPlan, getAuthToken } from "@/lib/api";
+import { API_BASE_URL, apiFetch, computeChunkPlan } from "@/lib/api";
 
 interface UploadFileState {
   file: File;
@@ -15,6 +15,8 @@ interface UploadFileState {
 
 export default function NewSessionPage() {
   const router = useRouter();
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  const [draftSessionId, setDraftSessionId] = useState<string | null>(null);
   const [title, setTitle] = useState("夜間練習場 7 號鐵定點訓練");
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [club, setClub] = useState("7I");
@@ -24,6 +26,19 @@ export default function NewSessionPage() {
   const [files, setFiles] = useState<UploadFileState[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch<{ user: { id: string } }>("/api/auth/me", { signal: controller.signal })
+      .then(({ user: { id } }) => {
+        if (controller.signal.aborted) return;
+        const key = `gsl_draft_session_${id}`;
+        setDraftKey(key);
+        setDraftSessionId(window.sessionStorage.getItem(key));
+      })
+      .catch((error) => { if (!controller.signal.aborted && error.status === 401) router.replace("/login"); });
+    return () => controller.abort();
+  }, [router]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files) return;
@@ -42,7 +57,14 @@ export default function NewSessionPage() {
   ): Promise<string> => {
     const f = item.file;
     const partSize = 8 * 1024 * 1024;
-    const idemKey = `web-${sessionId}-${f.name}-${f.size}-${f.lastModified}`;
+    let fingerprint = `${f.name}:${f.size}:${f.lastModified}`;
+    if (globalThis.crypto?.subtle) {
+      const edge = 64 * 1024;
+      const sample = new Blob([fingerprint, f.slice(0, edge), f.slice(Math.max(edge, f.size - edge))]);
+      const bytes = await globalThis.crypto.subtle.digest("SHA-256", await sample.arrayBuffer());
+      fingerprint = Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    const idemKey = `web-${sessionId}-${fingerprint}`;
 
     setFiles((prev) =>
       prev.map((p, idx) =>
@@ -74,7 +96,6 @@ export default function NewSessionPage() {
 
     const chunks = computeChunkPlan(f.size, initRes.part_size_bytes);
     const completedParts: Array<{ part_number: number; etag: string }> = [];
-    const token = getAuthToken();
 
     for (let i = 0; i < chunks.length; i++) {
       const c = chunks[i];
@@ -89,7 +110,6 @@ export default function NewSessionPage() {
           `${API_BASE_URL}/api/uploads/${initRes.upload_id}/parts/${c.partNumber}/content`,
           {
             method: "PUT",
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
             body: blob,
             credentials: "include",
           }
@@ -144,7 +164,7 @@ export default function NewSessionPage() {
     setGlobalError(null);
 
     try {
-      const session = await apiFetch<{ id: string }>("/api/sessions", {
+      const session = draftSessionId ? { id: draftSessionId } : await apiFetch<{ id: string }>("/api/sessions", {
         method: "POST",
         body: JSON.stringify({
           title,
@@ -156,10 +176,14 @@ export default function NewSessionPage() {
         }),
       });
 
+      setDraftSessionId(session.id);
+      if (draftKey) window.sessionStorage.setItem(draftKey, session.id);
       for (let i = 0; i < files.length; i++) {
         await uploadSingleFile(session.id, files[i], i);
       }
 
+      if (draftKey) window.sessionStorage.removeItem(draftKey);
+      setDraftSessionId(null);
       router.push(`/sessions/${session.id}`);
     } catch (err: any) {
       setGlobalError(err.message || "建立場次或上傳影片失敗");
@@ -178,6 +202,16 @@ export default function NewSessionPage() {
           支援 iPhone 拍攝之 .MOV / .MP4 (H.264 / HEVC)、分段可續傳上傳與自動觸發背景切球分析。
         </p>
       </div>
+
+      {draftSessionId && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-800 px-4 py-3 text-sm text-amber-100">
+          <span>有未完成的上傳。請選回原檔，已確認的分片會保留。</span>
+          <button type="button" disabled={submitting} onClick={() => {
+            if (draftKey) window.sessionStorage.removeItem(draftKey);
+            setDraftSessionId(null);
+          }} className="rounded px-3 py-2 underline">另開新場次</button>
+        </div>
+      )}
 
       {globalError && (
         <div

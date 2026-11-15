@@ -76,6 +76,7 @@ export interface CanonicalTrackPoint {
   phase: string;
   model_id?: string | null;
   evidence_frame_sha256?: string | null;
+  linked_pts_us?: number | null;
   occlusion_state: OcclusionState;
   uncertainty_px: number;
   error_flags: string[];

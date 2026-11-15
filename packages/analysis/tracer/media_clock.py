@@ -44,6 +44,7 @@ class MediaClockTimeline:
     has_audio: bool
     codec: str
     frames: list[FrameClockEntry] = field(default_factory=list)
+    playback_origin_pts_us: int = 0
     clock_source: str = "ffprobe_pts"  # ffprobe_pts | rational_cfr_grid
 
     @property
@@ -180,9 +181,13 @@ def extract_clip_pts_timeline(
     meta = probe_video_file(p, collect_pts=False)
     duration_us = meta.duration_ms * 1000
 
+    try:
+        origin_us = int(round(float(meta.raw_info.get("format", {}).get("start_time", 0)) * 1_000_000))
+    except (TypeError, ValueError, OverflowError):
+        origin_us = 0
     s_sec = max(0.0, (start_ms / 1000.0) - 0.5) if start_ms is not None else 0.0
     e_sec = ((end_ms / 1000.0) + 0.5) if end_ms is not None else (meta.duration_ms / 1000.0)
-    dur_sec = max(0.5, e_sec - s_sec)
+    e_sec = max(s_sec + 0.5, e_sec)
 
     cmd = [
         "ffprobe",
@@ -193,7 +198,7 @@ def extract_clip_pts_timeline(
         "-show_entries",
         "packet=pts_time,duration_time,flags",
         "-read_intervals",
-        f"{s_sec:.3f}%+{dur_sec:.3f}",
+        f"{s_sec:.3f}%{e_sec:.3f}",
         "-of",
         "json",
         str(p),
@@ -279,4 +284,5 @@ def extract_clip_pts_timeline(
         codec=meta.codec,
         frames=deduped,
         clock_source=clock_source,
+        playback_origin_pts_us=origin_us,
     )

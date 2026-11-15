@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.auth import get_current_user
+from apps.api.auth import require_golden_reviewer
 from apps.api.db import get_db
 from apps.api.models import User, Video
 from packages.analysis.evaluation.golden_registry import (
@@ -48,7 +48,7 @@ class UpdateEventRequest(BaseModel):
 
 @router.get("/golden-sets")
 def list_golden_sets(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_golden_reviewer),
     db: Session = Depends(get_db),
     registry: GoldenSetRegistry = Depends(get_audit_registry),
 ) -> list[dict[str, Any]]:
@@ -68,12 +68,6 @@ def list_golden_sets(
                 .where(Video.sha256 == sha, Video.owner_id == current_user.id)
                 .order_by(Video.created_at.desc())
             )
-            if not matched_video:
-                # 兼容個人自用預設影片
-                matched_video = db.scalar(
-                    select(Video).where(Video.sha256 == sha).order_by(Video.created_at.desc())
-                )
-
         # 檢查本機實體檔案是否存在，但嚴禁向客戶端回傳本機絕對路徑 (P1-5)
         filename = ds.get("video_filename", "")
         local_raw = REPO_ROOT / "測試影片" / filename
@@ -100,7 +94,7 @@ def list_golden_sets(
 @router.get("/golden-sets/{dataset_id}")
 def get_golden_set(
     dataset_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_golden_reviewer),
     db: Session = Depends(get_db),
     registry: GoldenSetRegistry = Depends(get_audit_registry),
 ) -> dict[str, Any]:
@@ -118,12 +112,8 @@ def get_golden_set(
         .where(Video.sha256 == ds.video_sha256, Video.owner_id == current_user.id)
         .order_by(Video.created_at.desc())
     )
-    if not matched_video:
-        matched_video = db.scalar(
-            select(Video).where(Video.sha256 == ds.video_sha256).order_by(Video.created_at.desc())
-        )
-
     data = ds.model_dump(mode="json")
+    data.pop("file_path", None)
     data["golden_set_id"] = ds.dataset_id
     data["video_duration_ms"] = ds.duration_ms
     data["swings"] = data.get("ground_truth_swings", [])
@@ -138,7 +128,7 @@ def update_golden_event(
     swing_id: str,
     event_name: str,
     payload: UpdateEventRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_golden_reviewer),
     registry: GoldenSetRegistry = Depends(get_audit_registry),
 ) -> dict[str, Any]:
     """人工精確校核關鍵事件影格與時間碼。
@@ -196,7 +186,7 @@ def update_golden_event(
 def reset_golden_swing(
     dataset_id: str,
     swing_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_golden_reviewer),
     registry: GoldenSetRegistry = Depends(get_audit_registry),
 ) -> dict[str, Any]:
     """撤回人工修改，將該球所有事件還原為初始機器建議。"""
@@ -214,7 +204,7 @@ def reset_golden_swing(
 def get_dataset_audio_peaks(
     dataset_id: str,
     threshold: float = Query(97.0, ge=80.0, le=99.9),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_golden_reviewer),
     registry: GoldenSetRegistry = Depends(get_audit_registry),
 ) -> list[dict[str, Any]]:
     """提取對應影片之 48kHz PCM 音訊瞬態能量峰值供前端波形與候選 Impact 對照。"""

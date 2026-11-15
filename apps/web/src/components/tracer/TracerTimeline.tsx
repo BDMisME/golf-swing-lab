@@ -7,11 +7,13 @@ import type {
   TracerAnchorRevision,
 } from "../../lib/tracer/types";
 
+import { stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
+
 interface TracerTimelineProps {
   clipStartPtsUs: number;
   clipEndPtsUs: number;
   currentPtsUs: number;
-  fps: number;
+  timeline: SwingFrameTimeline | null;
   isPlaying: boolean;
   onPlayingChange: (playing: boolean) => void;
   onPtsUsChange: (ptsUs: number) => void;
@@ -32,7 +34,7 @@ export default function TracerTimeline({
   clipStartPtsUs,
   clipEndPtsUs,
   currentPtsUs,
-  fps,
+  timeline,
   isPlaying,
   onPlayingChange,
   onPtsUsChange,
@@ -41,16 +43,15 @@ export default function TracerTimeline({
   swingPoints,
   shotPoints,
 }: TracerTimelineProps) {
-  const frameStepUs = Math.max(4_000, Math.round(1_000_000 / Math.max(15, fps)));
+  const canStep = timeline?.clock === "observed_pts";
   const spanUs = Math.max(100_000, clipEndPtsUs - clipStartPtsUs);
 
   const stepFrames = (deltaFrames: number) => {
+    if (!timeline) return;
+    const next = stepFrameTime(timeline, (currentPtsUs - timeline.playback_origin_pts_us) / 1_000_000, deltaFrames);
+    if (next === null) return;
     onPlayingChange(false);
-    const next = Math.min(
-      clipEndPtsUs,
-      Math.max(clipStartPtsUs, currentPtsUs + deltaFrames * frameStepUs)
-    );
-    onPtsUsChange(next);
+    onPtsUsChange(Math.round(next * 1_000_000) + timeline.playback_origin_pts_us);
   };
 
   const anchorBadges: Array<{
@@ -113,6 +114,7 @@ export default function TracerTimeline({
             type="button"
             data-testid="btn-step-prev-5"
             onClick={() => stepFrames(-5)}
+            disabled={!canStep}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono"
           >
             -5F
@@ -121,6 +123,7 @@ export default function TracerTimeline({
             type="button"
             data-testid="btn-step-prev-1"
             onClick={() => stepFrames(-1)}
+            disabled={!canStep}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono"
           >
             -1F
@@ -129,6 +132,7 @@ export default function TracerTimeline({
             type="button"
             data-testid="btn-step-next-1"
             onClick={() => stepFrames(1)}
+            disabled={!canStep}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono"
           >
             +1F
@@ -137,6 +141,7 @@ export default function TracerTimeline({
             type="button"
             data-testid="btn-step-next-5"
             onClick={() => stepFrames(5)}
+            disabled={!canStep}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono"
           >
             +5F
@@ -162,7 +167,7 @@ export default function TracerTimeline({
           data-testid="timeline-scrubber"
           min={clipStartPtsUs}
           max={clipEndPtsUs}
-          step={Math.max(1000, Math.round(frameStepUs / 2))}
+          step={1000}
           value={Math.min(clipEndPtsUs, Math.max(clipStartPtsUs, currentPtsUs))}
           onChange={(e) => {
             onPlayingChange(false);

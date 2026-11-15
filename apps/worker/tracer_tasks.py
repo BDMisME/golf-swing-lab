@@ -14,7 +14,7 @@ from pathlib import Path
 import tempfile
 from typing import Any, TypedDict
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from apps.api.db import SessionLocal
@@ -178,6 +178,7 @@ def _load_segment_context_from_db(
     db: Session,
     segment_id: str,
     project: TracerProject | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> tuple[ResolvedSegmentContext, SwingSegment, Video]:
     segment = db.get(SwingSegment, segment_id)
     if segment is None:
@@ -185,6 +186,14 @@ def _load_segment_context_from_db(
     video = db.get(Video, segment.video_id)
     if video is None:
         raise ValueError(f"找不到原始影片記錄: {segment.video_id}")
+
+    if project and (project.video_id != video.id or project.owner_id != segment.owner_id or project.owner_id != video.owner_id):
+        raise ValueError("Studio 與原片歸屬不符")
+    if snapshot and (
+        snapshot["version"] != 1 or snapshot["segment_id"] != segment.id or snapshot["video_id"] != video.id
+        or snapshot["source_sha256"] != video.sha256 or snapshot["source_storage_key"] != video.storage_key
+    ):
+        raise ValueError("匯出原片已變更，請重新建立匯出")
 
     events = list(
         db.scalars(select(SwingEvent).where(SwingEvent.segment_id == segment.id)).all()
@@ -207,7 +216,7 @@ def _load_segment_context_from_db(
         active_anchor = db.scalar(
             select(TracerAnchorRevision).where(
                 TracerAnchorRevision.project_id == project.id,
-                TracerAnchorRevision.revision == project.active_anchor_revision,
+                TracerAnchorRevision.revision == (snapshot["anchor_revision"] if snapshot else project.active_anchor_revision),
             )
         )
         if active_anchor is not None:
@@ -230,9 +239,9 @@ def _load_segment_context_from_db(
         source_storage_key=video.storage_key,
         proxy_storage_key=video.proxy_storage_key,
         source_sha256=video.sha256,
-        start_ms=segment.start_ms,
-        end_ms=segment.end_ms,
-        events=event_dicts,
+        start_ms=snapshot["start_ms"] if snapshot else segment.start_ms,
+        end_ms=snapshot["end_ms"] if snapshot else segment.end_ms,
+        events=snapshot["events"] if snapshot else event_dicts,
         pose_keyframes=keyframes,
         view_angle=view_angle,
         handedness=handedness,
@@ -253,22 +262,18 @@ def run_tracer_analysis_job(
     執行單一 `TracerProject` 之自動 Swing Tracer 與 Shot Tracer 觀測推論。
     """
     with SessionLocal() as db:
-        ensure_tracer_model_registry(db)
         job = db.get(TracerJob, job_id)
         project = db.get(TracerProject, project_id)
-        if project is None:
-            if job is not None:
-                job.state = "failed"
-                job.error_code = "PROJECT_NOT_FOUND"
-                job.error_message = f"找不到 TracerProject: {project_id}"
-                db.commit()
+        if job is None or project is None or job.project_id != project.id or job.owner_id != project.owner_id:
             return {"status": "failed", "error": "PROJECT_NOT_FOUND"}
-
-        if job is not None:
-            job.state = "running"
-            job.progress_pct = 10.0
-            job.stage_message = "正在檢驗原始高解析影片與解碼時鐘..."
-            db.commit()
+        claim = db.execute(update(TracerJob).where(
+            TracerJob.id == job_id, TracerJob.state == "queued"
+        ).values(state="running", progress_pct=10.0, stage_message="正在檢驗原片與解碼時鐘"))
+        db.commit()
+        if getattr(claim, "rowcount", 0) != 1:
+            db.refresh(job)
+            return {"status": job.state}
+        ensure_tracer_model_registry(db)
 
         project.status = "analyzing"
         db.commit()
@@ -346,6 +351,10 @@ def run_tracer_analysis_job(
             project.active_anchor_revision = 1
             db.commit()
 
+        initial_swing_rev = project.active_swing_revision
+        initial_shot_rev = project.active_shot_revision
+        initial_anchor_rev = project.active_anchor_revision
+
         # 1. 執行 Swing Tracer
         swing_summary_dict: dict[str, Any] = {}
         if run_swing:
@@ -356,6 +365,17 @@ def run_tracer_analysis_job(
 
             swing_engine = SwingTracerEngine(club_detector=club_detector)
             swing_res = swing_engine.trace_segment(ctx)
+            if swing_res.status == SwingTrackStatus.AUTO_TRACED:
+                swing_res.status = SwingTrackStatus.NEEDS_REVIEW
+                swing_res.quality_summary.status = SwingTrackStatus.NEEDS_REVIEW.value
+                swing_res.quality_summary.end_to_end_eligible = False
+                swing_res.quality_summary.rejection_reasons.append("gate_2_not_validated")
+            db.refresh(project, with_for_update=True)
+            may_promote_swing = (
+                project.active_swing_revision == initial_swing_rev
+                and project.active_anchor_revision == initial_anchor_rev
+                and project.swing_status != SwingTrackStatus.MANUAL_ASSISTED.value
+            )
             next_swing_rev = _get_next_track_revision_num(db, project.id, TrackType.CLUB_HEAD.value)
             pts_for_rev = [
                 p.model_copy(update={"revision": next_swing_rev}) for p in swing_res.points
@@ -382,8 +402,9 @@ def run_tracer_analysis_job(
                 note=swing_res.quality_summary.notes,
             )
             db.add(swing_rev_row)
-            project.active_swing_revision = next_swing_rev
-            project.swing_status = swing_res.status.value
+            if may_promote_swing:
+                project.active_swing_revision = next_swing_rev
+                project.swing_status = swing_res.status.value
             db.commit()
 
         # 2. 執行 Shot Tracer
@@ -396,6 +417,20 @@ def run_tracer_analysis_job(
 
             shot_engine = ShotTracerEngine(ball_detector=ball_detector)
             shot_res = shot_engine.trace_segment(ctx)
+            if shot_res.mode in {ShotTrackMode.AUTO_OBSERVED, ShotTrackMode.AUTO_ASSISTED}:
+                shot_res.mode = ShotTrackMode.UNAVAILABLE
+                shot_res.quality_summary = TrackQualitySummary(
+                    track_type=TrackType.BALL, status=ShotTrackMode.UNAVAILABLE.value,
+                    total_frames=shot_res.quality_summary.total_frames,
+                    rejection_reasons=["gate_3_not_validated"], notes="高速素材與雙人標註尚未通過獨立驗證。",
+                )
+                shot_res.points = []
+            db.refresh(project, with_for_update=True)
+            may_promote_shot = (
+                project.active_shot_revision == initial_shot_rev
+                and project.active_anchor_revision == initial_anchor_rev
+                and project.shot_mode not in {ShotTrackMode.MANUAL_ANCHORED.value, ShotTrackMode.ARTISTIC_EXTENSION.value}
+            )
             next_shot_rev = _get_next_track_revision_num(db, project.id, TrackType.BALL.value)
             ball_pts_for_rev = [
                 p.model_copy(update={"revision": next_shot_rev}) for p in shot_res.points
@@ -422,14 +457,9 @@ def run_tracer_analysis_job(
                 note=shot_res.quality_summary.notes,
             )
             db.add(shot_rev_row)
-            project.active_shot_revision = next_shot_rev
-            project.shot_mode = shot_res.mode.value
-            if (
-                shot_res.observed_launch_pts_us is not None
-                and active_anchor_row is not None
-                and active_anchor_row.created_by == "system"
-            ):
-                active_anchor_row.launch_pts_us = shot_res.observed_launch_pts_us
+            if may_promote_shot:
+                project.active_shot_revision = next_shot_rev
+                project.shot_mode = shot_res.mode.value
             db.commit()
 
         # 更新專案與任務最終狀態
@@ -514,8 +544,13 @@ def run_tracer_export_job(export_id: str) -> dict[str, Any]:
         if exp_job is None:
             return {"status": "failed", "error": "EXPORT_JOB_NOT_FOUND"}
 
-        exp_job.state = "running"
+        claim = db.execute(update(TracerExportJob).where(
+            TracerExportJob.id == export_id, TracerExportJob.state == "queued"
+        ).values(state="running"))
         db.commit()
+        if getattr(claim, "rowcount", 0) != 1:
+            db.refresh(exp_job)
+            return {"status": exp_job.state}
 
         try:
             proj_ids = list(exp_job.project_ids_json or [])
@@ -528,31 +563,38 @@ def run_tracer_export_job(export_id: str) -> dict[str, Any]:
             clip_specs: list[ClipExportSpec] = []
             override_recipe_dict = dict(exp_job.recipe_snapshot_json or {})
 
-            for pid in proj_ids:
+            snapshots = exp_job.clip_snapshots_json
+            if snapshots is not None and [clip["project_id"] for clip in snapshots] != proj_ids:
+                raise ValueError("匯出版本的專案順序不一致")
+
+            for index, pid in enumerate(proj_ids):
+                snapshot = snapshots[index] if snapshots is not None else None
                 project = db.get(TracerProject, pid)
-                if project is None:
-                    raise ValueError(f"找不到匯出目標專案: {pid}")
-                ctx, _seg, video = _load_segment_context_from_db(db, project.segment_id, project=project)
+                if project is None or project.owner_id != exp_job.owner_id:
+                    raise ValueError("找不到可使用的匯出專案")
+                ctx, _seg, video = _load_segment_context_from_db(db, project.segment_id, project=project, snapshot=snapshot)
                 if ctx.source_video_path is None:
                     raise ValueError(f"找不到專案 {pid} 之原始高解析影片本機路徑")
 
                 swing_pts, swing_q, _ = load_active_track_points(
-                    db, project.id, TrackType.CLUB_HEAD.value, project.active_swing_revision
+                    db, project.id, TrackType.CLUB_HEAD.value, snapshot["swing_revision"] if snapshot else project.active_swing_revision
                 )
                 shot_pts, shot_q, _ = load_active_track_points(
-                    db, project.id, TrackType.BALL.value, project.active_shot_revision
+                    db, project.id, TrackType.BALL.value, snapshot["shot_revision"] if snapshot else project.active_shot_revision
                 )
 
                 anchor_row = db.scalar(
                     select(TracerAnchorRevision).where(
                         TracerAnchorRevision.project_id == project.id,
-                        TracerAnchorRevision.revision == project.active_anchor_revision,
+                        TracerAnchorRevision.revision == (snapshot["anchor_revision"] if snapshot else project.active_anchor_revision),
                     )
                 )
                 top_pts_us = anchor_row.top_pts_us if anchor_row else ctx.top_pts_us
                 impact_pts_us = anchor_row.impact_pts_us if anchor_row else ctx.impact_pts_us
 
-                if override_recipe_dict and "swing_tracer" in override_recipe_dict:
+                if snapshot is not None:
+                    recipe = RenderRecipeV1.model_validate(snapshot["recipe"])
+                elif override_recipe_dict and "swing_tracer" in override_recipe_dict:
                     recipe = RenderRecipeV1.model_validate(override_recipe_dict)
                 elif project.active_recipe_id:
                     rec_row = db.get(TracerRenderRecipe, project.active_recipe_id)

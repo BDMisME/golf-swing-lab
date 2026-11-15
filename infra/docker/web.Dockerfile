@@ -6,16 +6,17 @@ COPY apps/web/package.json apps/web/package-lock.json* ./
 RUN npm install
 
 FROM base AS builder
-WORKDIR /app
+WORKDIR /workspace/apps/web
 COPY --from=deps /app/node_modules ./node_modules
 COPY apps/web ./
-ARG NEXT_PUBLIC_API_BASE_URL=http://localhost:28000
-ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
+COPY packages/contracts/generated.ts /workspace/packages/contracts/generated.ts
+ARG API_UPSTREAM_URL=http://api:8000
+ENV API_UPSTREAM_URL=${API_UPSTREAM_URL}
 RUN npm run build
 
 FROM base AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=builder /app ./
+COPY --from=builder /workspace/apps/web ./
 EXPOSE 3000
 CMD ["npm", "run", "start", "--", "-p", "3000"]

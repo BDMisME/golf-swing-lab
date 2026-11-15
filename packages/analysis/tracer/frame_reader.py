@@ -6,11 +6,11 @@ Golf Tracer Studio R4 — High-Resolution Bounded Streaming Frame Reader (`frame
 
 import hashlib
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-import subprocess
 
+import av
 import cv2
 import numpy as np
 
@@ -132,7 +132,7 @@ class BoundedFrameReader:
         end_pts_us: int,
         pad_before_us: int = 250_000,
         pad_after_us: int = 250_000,
-    ) -> Iterator[DecodedUprightFrame]:
+    ) -> Generator[DecodedUprightFrame, None, None]:
         """
         串流解碼 `[start_pts_us - pad_before_us, end_pts_us + pad_after_us]` 區間內之直立高解析影格。
         每一格皆附帶權威 `source_pts_us` 與 `frame_sha256` 證據雜湊。
@@ -152,106 +152,38 @@ class BoundedFrameReader:
         if not window_entries:
             return
 
-        cap = cv2.VideoCapture(str(self.video_path))
-        if not cap.isOpened():
-            raise RuntimeError(f"無法開啟視訊檔進行高解析解碼: {self.video_path}")
-
-        emitted_count = 0
-        try:
-            seek_ms = max(0.0, (s_us / 1000.0) - 80.0)
-            if seek_ms > 0:
-                cap.set(cv2.CAP_PROP_POS_MSEC, seek_ms)
-
-            entry_idx = 0
-            last_emitted_pts = -1
-            while entry_idx < len(window_entries):
-                ret, raw_frame = cap.read()
-                if not ret or raw_frame is None:
+        if tl.clock_source != "ffprobe_pts":
+            raise SourceUnavailableError("原片缺少可驗證的呈現時間碼")
+        index_by_pts = {entry.source_pts_us: entry.source_frame_index for entry in window_entries}
+        with av.open(str(self.video_path)) as source:
+            stream = source.streams.video[0]
+            if stream.time_base and s_us > 0:
+                seek_offset = int((s_us / 1_000_000) / stream.time_base)
+                source.seek(seek_offset, stream=stream, backward=True)
+            last_pts = -1
+            for frame in source.decode(stream):
+                if frame.pts is None or frame.time_base is None or frame.is_corrupt:
+                    continue
+                pts_us = round(frame.pts * frame.time_base * 1_000_000)
+                if pts_us < s_us or pts_us <= last_pts:
+                    continue
+                if pts_us > e_us:
                     break
-
-                pos_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC))
-                pos_us = int(round(pos_ms * 1000.0))
-
-                # 對齊至 MediaClockTimeline 中最接近且遞增之真實 PTS
-                target_entry = window_entries[entry_idx]
-                if pos_us > 0 and pos_us + int(target_entry.duration_us * 1.5) < s_us:
+                frame_index = index_by_pts.get(pts_us)
+                if frame_index is None:
                     continue
-
-                if target_entry.source_pts_us <= last_emitted_pts:
-                    entry_idx += 1
-                    continue
-
-                upright = rotate_coded_frame_to_upright(raw_frame, geom)
+                upright = rotate_coded_frame_to_upright(frame.to_ndarray(format="bgr24"), geom)
                 small = cv2.resize(upright, (64, 64), interpolation=cv2.INTER_AREA)
-                frame_hash = hashlib.sha256(
-                    small.tobytes() + str(target_entry.source_pts_us).encode("utf-8")
-                ).hexdigest()
-
                 decoded = DecodedUprightFrame(
-                    source_frame_index=target_entry.source_frame_index,
-                    source_pts_us=target_entry.source_pts_us,
+                    source_frame_index=frame_index,
+                    source_pts_us=pts_us,
                     frame_bgr=upright,
                     geometry=geom,
-                    frame_sha256=frame_hash,
+                    frame_sha256=hashlib.sha256(small.tobytes() + str(pts_us).encode()).hexdigest(),
                 )
-                self._put_cache(target_entry.source_pts_us, decoded)
-                last_emitted_pts = target_entry.source_pts_us
-                entry_idx += 1
-                emitted_count += 1
+                self._put_cache(pts_us, decoded)
+                last_pts = pts_us
                 yield decoded
-        finally:
-            cap.release()
-
-        # 若 OpenCV 對 HEVC 長片後段 seek 失敗 (emitted_count == 0)，自動切換為 FFmpeg 原生精准定位管道
-        if emitted_count == 0 and window_entries:
-            frame_bytes = geom.coded_width * geom.coded_height * 3
-            dur_sec = max(0.2, (e_us - s_us) / 1_000_000.0 + 0.15)
-            cmd = [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-noautorotate",
-                "-ss",
-                f"{s_us / 1_000_000.0:.3f}",
-                "-t",
-                f"{dur_sec:.3f}",
-                "-i",
-                str(self.video_path),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "bgr24",
-                "-",
-            ]
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            try:
-                assert proc.stdout is not None
-                for target_entry in window_entries:
-                    buf = proc.stdout.read(frame_bytes)
-                    if len(buf) < frame_bytes:
-                        break
-                    raw_frame = np.frombuffer(buf, dtype=np.uint8).reshape(
-                        (geom.coded_height, geom.coded_width, 3)
-                    )
-                    upright = rotate_coded_frame_to_upright(raw_frame, geom)
-                    small = cv2.resize(upright, (64, 64), interpolation=cv2.INTER_AREA)
-                    frame_hash = hashlib.sha256(
-                        small.tobytes() + str(target_entry.source_pts_us).encode("utf-8")
-                    ).hexdigest()
-                    decoded = DecodedUprightFrame(
-                        source_frame_index=target_entry.source_frame_index,
-                        source_pts_us=target_entry.source_pts_us,
-                        frame_bgr=upright,
-                        geometry=geom,
-                        frame_sha256=frame_hash,
-                    )
-                    self._put_cache(target_entry.source_pts_us, decoded)
-                    yield decoded
-            finally:
-                if proc.stdout:
-                    proc.stdout.close()
-                proc.terminate()
-                proc.wait(timeout=5)
 
     def read_frame_at_pts(self, target_pts_us: int) -> DecodedUprightFrame:
         """讀取單一指定 PTS (微秒) 最接近之直立影格，優先命中 LRU 快取。"""
@@ -259,40 +191,16 @@ class BoundedFrameReader:
             start_ms=max(0, (target_pts_us // 1000) - 500),
             end_ms=(target_pts_us // 1000) + 500,
         )
-        snapped_pts_us, frame_idx, _ = tl.snap_ms_to_pts_us(target_pts_us / 1000.0)
+        snapped_pts_us, _, _ = tl.snap_ms_to_pts_us(target_pts_us / 1000.0)
         if snapped_pts_us in self._cache:
             self._cache.move_to_end(snapped_pts_us)
             return self._cache[snapped_pts_us]
 
-        geom = self._explicit_geometry or FrameGeometry(
-            coded_width=tl.coded_width,
-            coded_height=tl.coded_height,
-            rotation=tl.rotation,
-        )
-        cap = cv2.VideoCapture(str(self.video_path))
-        if not cap.isOpened():
-            raise RuntimeError(f"無法開啟視訊檔: {self.video_path}")
+        frames = self.iter_window(snapped_pts_us, snapped_pts_us, 0, 0)
         try:
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, snapped_pts_us / 1000.0))
-            ret, raw_frame = cap.read()
-            if not ret or raw_frame is None:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                ret, raw_frame = cap.read()
-            if not ret or raw_frame is None:
-                raise RuntimeError(f"無法讀取 PTS={snapped_pts_us}us 之影格")
-            upright = rotate_coded_frame_to_upright(raw_frame, geom)
-            small = cv2.resize(upright, (64, 64), interpolation=cv2.INTER_AREA)
-            frame_hash = hashlib.sha256(
-                small.tobytes() + str(snapped_pts_us).encode("utf-8")
-            ).hexdigest()
-            decoded = DecodedUprightFrame(
-                source_frame_index=frame_idx,
-                source_pts_us=snapped_pts_us,
-                frame_bgr=upright,
-                geometry=geom,
-                frame_sha256=frame_hash,
-            )
-            self._put_cache(snapped_pts_us, decoded)
-            return decoded
+            decoded = next(frames, None)
         finally:
-            cap.release()
+            frames.close()
+        if decoded is None:
+            raise SourceUnavailableError(f"找不到 PTS={snapped_pts_us}us 對應的原片影格")
+        return decoded

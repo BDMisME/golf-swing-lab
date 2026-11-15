@@ -225,7 +225,8 @@ def is_external_llm_allowed() -> bool:
     """
     try:
         from apps.api.config import get_settings
-        return bool(get_settings().enable_external_llm)
+        settings = get_settings()
+        return settings.app_env != "production" and settings.enable_external_llm
     except Exception:
         # 設定載入失敗時 Fail-Closed，絕對拒絕外部呼叫
         return False

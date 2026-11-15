@@ -42,9 +42,22 @@ class ManualEditPointPayload(BaseModel):
     note: str = ""
 
 
+class AssistAnchorInput(BaseModel):
+    source_pts_us: int = Field(ge=0)
+    x_norm: float = Field(ge=0, le=1)
+    y_norm: float = Field(ge=0, le=1)
+
+
+class TracerAssistRequest(BaseModel):
+    anchors: list[AssistAnchorInput] = Field(min_length=1, max_length=3)
+    expected_revision: int = Field(ge=1)
+    apply: bool = False
+
+
 class TracerManualEditsRequest(BaseModel):
     track_type: str = Field(..., pattern="^(club_head|ball)$")
     edits: list[ManualEditPointPayload] = Field(..., min_length=1)
+    expected_revision: int | None = Field(default=None, ge=1)
     recompute_between_manual_anchors: bool = True
     note: str = ""
 
@@ -169,3 +182,9 @@ class TracerExportResponse(BaseModel):
     error_message: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class TracerAssistResponse(BaseModel):
+    points: list[CanonicalTrackPoint]
+    proposed_count: int
+    project: TracerProjectDetailResponse | None = None

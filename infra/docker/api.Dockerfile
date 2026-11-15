@@ -26,4 +26,4 @@ COPY tests/golden ./tests/golden
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic -c apps/api/alembic.ini upgrade head && uvicorn apps.api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "alembic -c apps/api/alembic.ini upgrade head && uvicorn apps.api.main:app --no-access-log --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -3,21 +3,32 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { clearAuthToken, getAuthToken } from "@/lib/api";
+import { apiFetch, clearLegacyAuth } from "@/lib/api";
 
 export function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
-  const [hasToken, setHasToken] = useState(false);
+  const [profile, setProfile] = useState<{ can_review_golden: boolean } | null>(null);
+  const [logoutError, setLogoutError] = useState(false);
 
   useEffect(() => {
-    setHasToken(Boolean(getAuthToken()));
+    const controller = new AbortController();
+    clearLegacyAuth();
+    apiFetch<{ user: { can_review_golden: boolean } }>("/api/auth/me", { signal: controller.signal })
+      .then((user) => { if (!controller.signal.aborted) setProfile(user.user); })
+      .catch(() => { if (!controller.signal.aborted) setProfile(null); });
+    return () => controller.abort();
   }, [pathname]);
 
-  const handleLogout = () => {
-    clearAuthToken();
-    setHasToken(false);
-    router.push("/login");
+  const handleLogout = async () => {
+    setLogoutError(false);
+    try {
+      await apiFetch("/api/auth/logout", { method: "POST" });
+      setProfile(null);
+      router.push("/login");
+    } catch {
+      setLogoutError(true);
+    }
   };
 
   const navItems = [
@@ -25,7 +36,7 @@ export function Navbar() {
     { href: "/sessions/new", label: "新增練習上傳" },
     { href: "/exports", label: "匯出中心" },
     { href: "/settings", label: "評分與設定" },
-    { href: "/audit", label: "Golden 審核基準" },
+    ...(profile?.can_review_golden ? [{ href: "/audit", label: "Golden 審核基準" }] : []),
   ];
 
   return (
@@ -65,7 +76,8 @@ export function Navbar() {
               </Link>
             );
           })}
-          {hasToken ? (
+          {logoutError && <span role="alert">登出失敗，請重試</span>}
+          {profile ? (
             <button
               onClick={handleLogout}
               className="rounded-lg border border-gray-700 px-2.5 py-1 text-xs text-gray-300 hover:border-red-500/50 hover:text-red-300"

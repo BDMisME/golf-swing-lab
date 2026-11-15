@@ -131,6 +131,11 @@ def _render_swing_tracer_layer(
     n = len(points)
     for i in range(n - 1):
         p1, p2 = points[i], points[i + 1]
+        if any(
+            flag in {"assisted_anchor_v1", "assisted_flow_v1"}
+            for point in (p1, p2) for flag in point.error_flags
+        ) and p1.linked_pts_us != p2.source_pts_us and p2.linked_pts_us != p1.source_pts_us:
+            continue
         xy1, xy2 = projected[i], projected[i + 1]
 
         age_us = max(0, current_pts_us - p2.source_pts_us)

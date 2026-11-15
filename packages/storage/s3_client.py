@@ -161,6 +161,10 @@ class LocalStorageService:
         part_dir = self.uploads_dir / s3_upload_id
         shutil.rmtree(part_dir, ignore_errors=True)
 
+    def delete_object(self, key: str) -> None:
+        self._resolve(key).unlink(missing_ok=True)
+        self._resolve(f"_tracer_media_cache/{key}").unlink(missing_ok=True)
+
     def head_object(self, storage_key: str) -> dict[str, Any]:
         target = self._resolve(storage_key)
         if not target.exists():
@@ -364,6 +368,9 @@ class S3StorageService:
         except ClientError:
             pass
 
+    def delete_object(self, key: str) -> None:
+        self.internal_client.delete_object(Bucket=self.bucket, Key=key)
+
     def head_object(self, storage_key: str) -> dict[str, Any]:
         resp = self.internal_client.head_object(Bucket=self.bucket, Key=storage_key)
         return {
@@ -457,6 +464,10 @@ class HybridStorageService:
                 self.s3_service = None
 
     def _get_active_backend(self) -> S3StorageService | LocalStorageService:
+        if self.settings.app_env == "production" and self.settings.storage_provider == "s3":
+            if self.s3_service is None:
+                raise RuntimeError("生產環境的 S3 儲存未就緒")
+            return self.s3_service
         if self.settings.storage_provider == "local" or not self.s3_service:
             return self.local_service
 
@@ -491,6 +502,8 @@ class HybridStorageService:
         try:
             return backend.ensure_bucket()
         except Exception:
+            if self.settings.app_env == "production" and self.settings.storage_provider == "s3":
+                raise
             return self.local_service.ensure_bucket()
 
     def check_health(self) -> bool:
@@ -502,6 +515,8 @@ class HybridStorageService:
         try:
             return backend.create_multipart_upload(storage_key, content_type)
         except Exception as e:
+            if self.settings.app_env == "production" and self.settings.storage_provider == "s3":
+                raise
             logger.warning(f"S3 建立 Multipart 失敗 ({e})，降級切換至 LocalStorage")
             self._s3_available = False
             return self.local_service.create_multipart_upload(storage_key, content_type)
@@ -525,6 +540,11 @@ class HybridStorageService:
     def abort_multipart_upload(self, storage_key: str, s3_upload_id: str) -> None:
         backend = self._get_backend_for_upload(s3_upload_id)
         backend.abort_multipart_upload(storage_key, s3_upload_id)
+
+    def delete_object(self, key: str) -> None:
+        if self.s3_service is not None:
+            self.s3_service.delete_object(key)
+        self.local_service.delete_object(key)
 
     def head_object(self, storage_key: str) -> dict[str, Any]:
         backend = self._get_active_backend()

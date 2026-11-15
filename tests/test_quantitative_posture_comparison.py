@@ -740,6 +740,17 @@ def test_rotation_metadata_api_integration_no_double_swap():
             {"time_ms": 3400, "landmarks": fin_lms, "pose_confidence": 0.95},
         ]
 
+        reference = ReferenceSwing(
+            club_type="7I", camera_angle="DTL", title="旋轉測試專用示範", storage_key="references/rotation-test.mp4",
+            duration_ms=4000,
+            event_timestamps={"address": 1100, "top": 2200, "impact": 2550, "finish": 3400},
+            calibration_params={"video_width": 1080, "video_height": 1920, "video_rotation": 0},
+            pose_artifact={"landmarks": {str(row["time_ms"]): row["landmarks"] for row in kf_list}},
+        )
+        db.add(reference)
+        db.commit()
+        reference_id = reference.id
+
         def _create_seg_with_events(video_id: str) -> str:
             s = SwingSegment(
                 owner_id=user.id, video_id=video_id, start_ms=1000, end_ms=4000,
@@ -768,7 +779,7 @@ def test_rotation_metadata_api_integration_no_double_swap():
         headers = {"Authorization": f"Bearer {token}"}
 
         # 驗證 Case 1: 1080x1920, rot=0 -> display: 1080x1920, aspect=0.5625
-        res1 = client.get(f"/api/swings/{seg_1080_0}/posture-comparison", headers=headers)
+        res1 = client.get(f"/api/swings/{seg_1080_0}/posture-comparison", headers=headers, params={"ref_id": reference_id})
         assert res1.status_code == 200
         data1 = res1.json()
         geom1 = data1["geometry_calibration"]
@@ -778,7 +789,7 @@ def test_rotation_metadata_api_integration_no_double_swap():
         user_tilt1 = next(m for m in data1["metrics"] if m["id"] == "address_spine_tilt")["user_value"]
 
         # 驗證 Case 2: 1920x1080, rot=90 -> display: 1080x1920, aspect=0.5625 (絕不可二次對調為 1.7778)
-        res2 = client.get(f"/api/swings/{seg_1920_90}/posture-comparison", headers=headers)
+        res2 = client.get(f"/api/swings/{seg_1920_90}/posture-comparison", headers=headers, params={"ref_id": reference_id})
         assert res2.status_code == 200
         data2 = res2.json()
         geom2 = data2["geometry_calibration"]
@@ -791,7 +802,7 @@ def test_rotation_metadata_api_integration_no_double_swap():
         assert user_tilt1 == pytest.approx(user_tilt2, abs=1e-3)
 
         # 驗證 Case 3: 1920x1080, rot=270 -> display: 1080x1920, aspect=0.5625
-        res3 = client.get(f"/api/swings/{seg_1920_270}/posture-comparison", headers=headers)
+        res3 = client.get(f"/api/swings/{seg_1920_270}/posture-comparison", headers=headers, params={"ref_id": reference_id})
         assert res3.status_code == 200
         data3 = res3.json()
         geom3 = data3["geometry_calibration"]
@@ -802,7 +813,7 @@ def test_rotation_metadata_api_integration_no_double_swap():
         assert user_tilt1 == pytest.approx(user_tilt3, abs=1e-3)
 
         # 驗證 Case 4: 640x360, rot=0 -> display: 640x360, aspect=1.7778
-        res4 = client.get(f"/api/swings/{seg_640_0}/posture-comparison", headers=headers)
+        res4 = client.get(f"/api/swings/{seg_640_0}/posture-comparison", headers=headers, params={"ref_id": reference_id})
         assert res4.status_code == 200
         data4 = res4.json()
         geom4 = data4["geometry_calibration"]

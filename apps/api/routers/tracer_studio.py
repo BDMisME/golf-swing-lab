@@ -7,12 +7,12 @@ Golf Tracer Studio R4 — FastAPI Router (`apps/api/routers/tracer_studio.py`).
 """
 
 from datetime import UTC, datetime
-import threading
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from apps.api.auth import APIError, get_current_user, verify_owner
@@ -33,6 +33,8 @@ from apps.api.models import (
 )
 from apps.api.schemas_tracer import (
     TracerAnalyzeRequest,
+    TracerAssistRequest,
+    TracerAssistResponse,
     TracerAnchorRevisionResponse,
     TracerAnchorUpdateRequest,
     TracerExportCreateRequest,
@@ -43,6 +45,9 @@ from apps.api.schemas_tracer import (
     TracerRecipeUpdateRequest,
     TracerTrackRevisionResponse,
 )
+from apps.api.services.jobs import dispatch_job, stage_dispatch
+from apps.api.services.tracer_assist import apply_assisted_tracking
+from apps.api.services.tracer_exports import snapshot_tracer_clip
 from apps.worker.tracer_tasks import (
     ensure_tracer_model_registry,
     load_active_track_points,
@@ -85,8 +90,8 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _get_owned_project(db: Session, project_id: str, current_user: User) -> TracerProject:
-    project = db.get(TracerProject, project_id)
+def _get_owned_project(db: Session, project_id: str, current_user: User, *, lock: bool = False) -> TracerProject:
+    project = db.get(TracerProject, project_id, with_for_update=lock)
     if project is None:
         raise APIError(404, "TRACER_PROJECT_NOT_FOUND", "找不到指定的 Tracer Studio 專案")
     verify_owner(db, current_user, project.owner_id, "tracer_project", project.id)
@@ -191,6 +196,7 @@ def _build_project_detail_response(
             orig_exists = False
 
     meta["original_video_exists"] = orig_exists
+    meta["assist_enabled"] = get_settings().enable_tracer_assist
     orig_stream_url = (
         f"/api/videos/{project.video_id}/stream?source=original"
         if orig_exists
@@ -281,11 +287,18 @@ def create_or_get_tracer_project(
     segment = db.get(SwingSegment, payload.segment_id)
     if segment is None:
         raise APIError(404, "SEGMENT_NOT_FOUND", "找不到指定的揮桿片段")
-    video = db.get(Video, segment.video_id)
+    video = db.get(Video, segment.video_id, with_for_update=True)
+    segment = db.scalar(select(SwingSegment).where(SwingSegment.id == payload.segment_id).execution_options(populate_existing=True))
+    if segment is None:
+        raise APIError(404, "SEGMENT_NOT_FOUND", "片段已變更，請重新整理")
     if video is None:
         raise APIError(404, "VIDEO_NOT_FOUND", "找不到對應的原始影片")
 
-    verify_owner(db, current_user, video.owner_id, "swing_segment", segment.id)
+    verify_owner(db, current_user, segment.owner_id, "swing_segment", segment.id)
+    verify_owner(db, current_user, video.owner_id, "video", video.id)
+
+    if video.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted"}:
+        raise APIError(409, "MEDIA_NOT_READY", "原片尚未通過驗證")
 
     existing = db.scalar(
         select(TracerProject).where(
@@ -336,8 +349,6 @@ def create_or_get_tracer_project(
         created_by="system",
     )
     db.add(anchor_row)
-    db.commit()
-
     if payload.auto_analyze:
         job = TracerJob(
             project_id=project.id,
@@ -347,10 +358,21 @@ def create_or_get_tracer_project(
             stage_message="排隊執行自動追蹤",
         )
         db.add(job)
+        db.flush()
+        pending = stage_dispatch(db, "gsl-tracer", run_tracer_analysis_job, job.id, project.id)
         db.commit()
-        run_tracer_analysis_job(job_id=job.id, project_id=project.id)
+        try:
+            dispatch_job(run_tracer_analysis_job, job.id, project.id, dispatch_id=pending, run_sync=True)
+        except Exception:
+            job.state = "failed"
+            job.error_code = "QUEUE_UNAVAILABLE"
+            project.status = "failed"
+            db.commit()
         db.expire_all()
         project = db.get(TracerProject, project.id) or project
+
+    else:
+        db.commit()
 
     return _build_project_detail_response(db, project)
 
@@ -409,7 +431,12 @@ def analyze_tracer_project(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """觸發或重新執行原始高解析度影片之 Swing Tracer 與 Shot Tracer 觀測推論。"""
-    project = _get_owned_project(db, project_id, current_user)
+    project = _get_owned_project(db, project_id, current_user, lock=True)
+    existing = db.scalar(select(TracerJob).where(
+        TracerJob.project_id == project.id, TracerJob.state.in_(["queued", "running"])
+    ).order_by(desc(TracerJob.created_at)))
+    if existing:
+        return {"job_id": existing.id, "job_state": existing.state}
     job = TracerJob(
         project_id=project.id,
         owner_id=current_user.id,
@@ -418,38 +445,31 @@ def analyze_tracer_project(
         stage_message="排隊執行高解析原片追蹤",
     )
     db.add(job)
+    db.flush()
+    pending = stage_dispatch(
+        db, "gsl-tracer", run_tracer_analysis_job, job.id, project.id,
+        payload.run_swing_tracer, payload.run_shot_tracer,
+    )
     db.commit()
     db.refresh(job)
 
-    if payload.run_sync:
-        res = run_tracer_analysis_job(
-            job_id=job.id,
-            project_id=project.id,
-            run_swing=payload.run_swing_tracer,
-            run_shot=payload.run_shot_tracer,
+    try:
+        dispatch_job(
+            run_tracer_analysis_job, job.id, project.id,
+            payload.run_swing_tracer, payload.run_shot_tracer, dispatch_id=pending, run_sync=payload.run_sync,
         )
-        db.expire_all()
-        updated_job = db.get(TracerJob, job.id)
-        updated_proj = _get_owned_project(db, project_id, current_user)
-        return {
-            "job_id": job.id,
-            "job_state": updated_job.state if updated_job else res.get("status"),
-            "error_code": updated_job.error_code if updated_job else res.get("error_code"),
-            "project": _build_project_detail_response(db, updated_proj).model_dump(mode="json"),
-        }
-
-    t = threading.Thread(
-        target=run_tracer_analysis_job,
-        kwargs={
-            "job_id": job.id,
-            "project_id": project.id,
-            "run_swing": payload.run_swing_tracer,
-            "run_shot": payload.run_shot_tracer,
-        },
-        daemon=True,
-    )
-    t.start()
-    return {"job_id": job.id, "job_state": "running"}
+    except Exception:
+        job.state = "failed"
+        job.error_code = "QUEUE_UNAVAILABLE"
+        project.status = "failed"
+        db.commit()
+    db.expire_all()
+    refreshed = db.get(TracerJob, job.id)
+    state = refreshed.state if refreshed else "failed"
+    result: dict[str, Any] = {"job_id": job.id, "job_state": state, "error_code": refreshed.error_code if refreshed else None}
+    if state not in {"queued", "running"}:
+        result["project"] = _build_project_detail_response(db, project).model_dump(mode="json")
+    return result
 
 
 @router.get("/projects/{project_id}/jobs")
@@ -574,13 +594,16 @@ def apply_manual_track_edits(
     以 Copy-on-Write 模式套用逐幀手動編輯 (`add`, `move`, `delete`)，
     產生全新 `revision = base_revision + 1`，絕不覆寫原始 `Revision 1`。
     """
-    project = _get_owned_project(db, project_id, current_user)
+    project = _get_owned_project(db, project_id, current_user, lock=True)
     t_type = TrackType(payload.track_type)
     base_rev = (
         project.active_swing_revision
         if t_type == TrackType.CLUB_HEAD
         else project.active_shot_revision
     )
+
+    if payload.expected_revision is not None and payload.expected_revision != base_rev:
+        raise APIError(409, "TRACK_REVISION_CONFLICT", "軌跡已更新，請重新載入後再編輯")
 
     base_pts, prev_summary, _ = load_active_track_points(db, project.id, t_type.value, base_rev)
 
@@ -706,8 +729,28 @@ def apply_manual_track_edits(
 
     project.status = "ready"
     project.updated_at = _now()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise APIError(409, "TRACK_REVISION_CONFLICT", "軌跡已由另一個工作更新，請重新載入") from exc
     return _build_project_detail_response(db, project)
+
+
+@router.post("/projects/{project_id}/assist", response_model=TracerAssistResponse)
+def assist_tracer_project(
+    project_id: str,
+    payload: TracerAssistRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TracerAssistResponse:
+    if not get_settings().enable_tracer_assist:
+        raise APIError(404, "ASSIST_DISABLED", "此環境未開放桿頭輔助追蹤")
+    project = _get_owned_project(db, project_id, current_user)
+    result = apply_assisted_tracking(db, project, payload, current_user)
+    if payload.apply:
+        result.project = _build_project_detail_response(db, project)
+    return result
 
 
 @router.post(
@@ -722,7 +765,7 @@ def rollback_track_revision(
     db: Session = Depends(get_db),
 ) -> TracerProjectDetailResponse:
     """將作用中之 `club_head` 或 `ball` 軌跡版本回滾至指定歷史版本（如 Revision 1）。"""
-    project = _get_owned_project(db, project_id, current_user)
+    project = _get_owned_project(db, project_id, current_user, lock=True)
     target_row = db.scalar(
         select(TracerTrackRevision).where(
             TracerTrackRevision.project_id == project.id,
@@ -761,7 +804,7 @@ def update_project_anchors(
     - P1-1: `artistic_extension_enabled=None` 時保留既有狀態，不因單純調整 Top/Impact 錨點而重設為 False。
     - P0-4: 即使自動 Shot Tracer 為 0 點 (`UNAVAILABLE`)，設定 Launch / Apex / Landing 仍可生成 `MANUAL_ANCHORED` 或 `ARTISTIC_EXTENSION` 軌跡。
     """
-    project = _get_owned_project(db, project_id, current_user)
+    project = _get_owned_project(db, project_id, current_user, lock=True)
     cur_anchor = db.scalar(
         select(TracerAnchorRevision).where(
             TracerAnchorRevision.project_id == project.id,
@@ -963,7 +1006,11 @@ def update_project_anchors(
             project.shot_mode = re_shot_q.status
 
     project.updated_at = _now()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise APIError(409, "TRACK_REVISION_CONFLICT", "軌跡已由另一個工作更新，請重新載入") from exc
     return _build_project_detail_response(db, project)
 
 
@@ -975,7 +1022,7 @@ def update_project_render_recipe(
     db: Session = Depends(get_db),
 ) -> TracerProjectDetailResponse:
     """更新專案之 Flight FX 渲染配方或切換預設風格。"""
-    project = _get_owned_project(db, project_id, current_user)
+    project = _get_owned_project(db, project_id, current_user, lock=True)
     if payload.recipe is not None:
         recipe_obj = payload.recipe
     elif payload.preset_id:
@@ -1040,6 +1087,9 @@ def create_tracer_export(
     target_project_ids: list[str] = []
     target_segment_ids: list[str] = []
 
+    if payload.segment_ids and not 1 <= len(payload.segment_ids) <= 10:
+        raise APIError(422, "INVALID_BATCH_COUNT", "匯出球數必須介於 1 至 10 球")
+
     if payload.project_ids:
         target_project_ids = list(payload.project_ids)
     elif payload.project_id:
@@ -1068,16 +1118,24 @@ def create_tracer_export(
     if not (1 <= len(target_project_ids) <= 10):
         raise APIError(422, "INVALID_BATCH_COUNT", f"匯出球數必須介於 1 至 10 球，收到: {len(target_project_ids)}")
 
-    for pid in target_project_ids:
-        proj = _get_owned_project(db, pid, current_user)
-        if proj.segment_id not in target_segment_ids:
-            target_segment_ids.append(proj.segment_id)
-
     recipe_snapshot: dict[str, Any] = {}
     if payload.recipe_override is not None:
         recipe_snapshot = payload.recipe_override.model_dump(mode="json")
     elif payload.preset_id:
         recipe_snapshot = get_preset_recipe(payload.preset_id).model_dump(mode="json")
+
+    projects = {
+        pid: _get_owned_project(db, pid, current_user, lock=True)
+        for pid in sorted(set(target_project_ids))
+    }
+    try:
+        snapshots = [
+            snapshot_tracer_clip(db, projects[pid], current_user.id, recipe_snapshot)
+            for pid in target_project_ids
+        ]
+    except ValueError as exc:
+        raise APIError(409, "TRACER_SOURCE_CHANGED", str(exc)) from exc
+    target_segment_ids = [clip["segment_id"] for clip in snapshots]
 
     exp_job = TracerExportJob(
         owner_id=current_user.id,
@@ -1089,18 +1147,22 @@ def create_tracer_export(
         audio_mode=payload.audio_mode.value,
         state="queued",
         recipe_snapshot_json=recipe_snapshot,
+        clip_snapshots_json=snapshots,
     )
     db.add(exp_job)
+    db.flush()
+    pending = stage_dispatch(db, "gsl-tracer", run_tracer_export_job, exp_job.id)
     db.commit()
     db.refresh(exp_job)
 
-    if payload.run_sync:
-        run_tracer_export_job(exp_job.id)
-        db.expire_all()
-        exp_job = db.get(TracerExportJob, exp_job.id) or exp_job
-    else:
-        t = threading.Thread(target=run_tracer_export_job, args=(exp_job.id,), daemon=True)
-        t.start()
+    try:
+        dispatch_job(run_tracer_export_job, exp_job.id, dispatch_id=pending, run_sync=payload.run_sync)
+    except Exception:
+        exp_job.state = "failed"
+        exp_job.error_message = "無法派送匯出，請稍後重新提交"
+        db.commit()
+    db.expire_all()
+    exp_job = db.get(TracerExportJob, exp_job.id) or exp_job
 
     return _build_export_response(exp_job)
 

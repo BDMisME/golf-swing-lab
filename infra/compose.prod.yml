@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-gsl}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gsl_secret_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-golf_swing_lab}
     volumes:
       - pg_prod_data:/var/lib/postgresql/data
@@ -33,8 +33,8 @@ services:
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin123}
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?請設定 S3_ACCESS_KEY_ID}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?請設定 S3_SECRET_ACCESS_KEY}
     volumes:
       - minio_prod_data:/data
 
@@ -51,16 +51,25 @@ services:
       minio:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gsl}:${POSTGRES_PASSWORD:-gsl_secret_password}@postgres:5432/${POSTGRES_DB:-golf_swing_lab}
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gsl}:${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-golf_swing_lab}
       REDIS_URL: redis://redis:6379/0
+      STORAGE_PROVIDER: s3
+      S3_INTERNAL_ENDPOINT_URL: http://minio:9000
       S3_ENDPOINT_URL: http://minio:9000
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin123}
-      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-golf-swing-lab}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-production-min-32-chars}
-      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?請設定 S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?請設定 S3_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET:-golf-swing-lab}
+      SESSION_SECRET: ${SESSION_SECRET:?請設定 SESSION_SECRET}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?請設定 ADMIN_PASSWORD}
+      APP_BASE_URL: ${APP_BASE_URL:?請設定 HTTPS 公開網址}
+      ALLOWED_ORIGINS: ${APP_BASE_URL:?請設定 HTTPS 公開網址}
+      INLINE_WORKER_FALLBACK: "false"
+      ENABLE_GOLDEN_AUDIT: "false"
+      LLM_PROVIDER: none
+      ENABLE_EXTERNAL_LLM: "false"
     ports:
-      - "${API_PORT:-28000}:8000"
+      - "127.0.0.1:${API_PORT:-28000}:8000"
 
   worker:
     build:
@@ -75,20 +84,24 @@ services:
       minio:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gsl}:${POSTGRES_PASSWORD:-gsl_secret_password}@postgres:5432/${POSTGRES_DB:-golf_swing_lab}
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gsl}:${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-golf_swing_lab}
       REDIS_URL: redis://redis:6379/0
+      STORAGE_PROVIDER: s3
+      S3_INTERNAL_ENDPOINT_URL: http://minio:9000
       S3_ENDPOINT_URL: http://minio:9000
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin123}
-      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-golf-swing-lab}
-      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?請設定 S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?請設定 S3_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET:-golf-swing-lab}
+      LLM_PROVIDER: none
+      ENABLE_EXTERNAL_LLM: "false"
 
   web:
     build:
       context: ..
       dockerfile: infra/docker/web.Dockerfile
       args:
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:28000}
+        API_UPSTREAM_URL: http://api:8000
     restart: unless-stopped
     depends_on:
       - api

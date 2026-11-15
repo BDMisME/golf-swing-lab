@@ -4,7 +4,7 @@
  * 確保前端 Canvas 預覽與後端 FFmpeg 匯出之像素誤差 <= 2.0 px (@1080p)。
  */
 
-import { API_BASE_URL, apiFetch, getAuthToken } from "../api";
+import { apiFetch } from "../api";
 import type {
   AudioMode,
   CanonicalTrackPoint,
@@ -174,11 +174,7 @@ export function formatPtsUsToTimecode(ptsUs: number): string {
 }
 
 export function buildAuthenticatedMediaUrl(path: string): string {
-  const token = getAuthToken();
-  const base = path.startsWith("http") ? path : `${API_BASE_URL}${path}`;
-  if (!token) return base;
-  const sep = base.includes("?") ? "&" : "?";
-  return `${base}${sep}token=${encodeURIComponent(token)}`;
+  return path;
 }
 
 // ============================================================================
@@ -236,6 +232,7 @@ export async function applyTracerManualEdits(
   projectId: string,
   params: {
     track_type: TrackType;
+    expected_revision?: number;
     edits: Array<{
       op: "add" | "move" | "delete";
       source_pts_us: number;

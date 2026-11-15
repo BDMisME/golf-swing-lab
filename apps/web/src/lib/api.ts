@@ -1,18 +1,4 @@
-function resolveApiBaseUrl(): string {
-  const envUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
-  if (envUrl && !envUrl.includes("localhost")) {
-    return envUrl;
-  }
-  if (
-    typeof window !== "undefined" &&
-    window.location.hostname.endsWith(".zeabur.app")
-  ) {
-    return "https://golf-swing-lab-api.zeabur.app";
-  }
-  return envUrl || "http://localhost:28000";
-}
-
-export const API_BASE_URL = resolveApiBaseUrl();
+export const API_BASE_URL = "";
 
 export interface UserProfile {
   id: string;
@@ -152,20 +138,7 @@ export interface DeepInsightReportItem {
   keyframe_sources?: string[];
 }
 
-export function getAuthToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem("gsl_token");
-}
-
-export function setAuthToken(token: string, user?: UserProfile): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem("gsl_token", token);
-  if (user) {
-    window.localStorage.setItem("gsl_user", JSON.stringify(user));
-  }
-}
-
-export function clearAuthToken(): void {
+export function clearLegacyAuth(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem("gsl_token");
   window.localStorage.removeItem("gsl_user");
@@ -175,11 +148,7 @@ export async function apiFetch<T = any>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = getAuthToken();
   const headers = new Headers(options.headers || {});
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
   if (
     options.body &&
     typeof options.body === "string" &&
@@ -198,7 +167,7 @@ export async function apiFetch<T = any>(
   } catch (netErr: any) {
     const rawMsg = String(netErr?.message || netErr);
     if (rawMsg.includes("Load failed") || rawMsg.includes("Failed to fetch") || rawMsg.includes("NetworkError")) {
-      throw new Error(`無法連線至 API 伺服器 (${API_BASE_URL})，請確認網路連線或伺服器正在重新啟動中`);
+      throw new Error("無法連線至 API 伺服器，請確認網路連線或伺服器正在重新啟動中");
     }
     throw netErr;
   }
@@ -210,11 +179,10 @@ export async function apiFetch<T = any>(
     } catch {
       errPayload = { message: res.statusText };
     }
-    const errMsg = errPayload?.message || `API 請求失敗 (${res.status})`;
+    const errMsg = errPayload?.message || (typeof errPayload?.detail === "string" ? errPayload.detail : null) || `API 請求失敗 (${res.status})`;
 
     // 若為 401 認證無效或過期，自動清除本機過期憑證並跳轉至登入頁面
-    if (res.status === 401) {
-      clearAuthToken();
+    if (res.status === 401 && path !== "/api/auth/me") {
       if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
         window.location.href = "/login?expired=1";
       }

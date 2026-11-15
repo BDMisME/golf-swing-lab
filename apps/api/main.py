@@ -1,6 +1,7 @@
+import hashlib
+import json
 import math
 import tempfile
-import threading
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,18 +14,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from redis import Redis
-from rq import Queue, Worker
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
 from apps.api.auth import (
-    SESSION_COOKIE_NAME,
     APIError,
-    create_session_token,
     ensure_default_admin,
     get_current_user,
     verify_owner,
-    verify_password,
 )
 from apps.api.config import get_settings
 from apps.api.db import Base, SessionLocal, engine, get_db
@@ -42,6 +39,7 @@ from apps.api.models import (
     SwingSegment,
     TracerExportJob,
     TracerProject,
+    TracerTrackRevision,
     Upload,
     UploadPart,
     User,
@@ -49,8 +47,10 @@ from apps.api.models import (
     Video,
     ReferenceSwing,
 )
+from apps.api.routers.auth import router as auth_router
 from apps.api.routers.audit import router as audit_router
 from apps.api.routers.reference_swings import router as reference_swings_router
+from apps.api.routers.swing_media import router as swing_media_router
 from apps.api.routers.tracer_studio import router as tracer_studio_router
 from packages.analysis.posture_comparison import compute_quantitative_posture_comparison
 from apps.api.schemas import (
@@ -58,13 +58,15 @@ from apps.api.schemas import (
     CreateManualSwingRequest,
     CreateSessionRequest,
     FavoriteToggleRequest,
-    LoginRequest,
     PatchSwingRequest,
     UpdateSettingsRequest,
     UploadCompleteRequest,
     UploadInitiateRequest,
     UploadPartSignRequest,
 )
+from apps.api.services.jobs import dispatch_job, stage_dispatch
+from apps.api.services.media import stream_media
+from apps.api.services.session_deletion import collect_session_artifacts, remove_session_artifacts
 from apps.worker.tasks import run_export_job, run_video_analysis_job
 from packages.analysis.coach import (
     ActionDifference,
@@ -84,6 +86,9 @@ from packages.analysis.scoring.engine import (
 )
 from packages.storage.s3_client import get_storage_service, sanitize_filename
 
+MAX_PART_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_PARTS = 10_000
+
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
 ALLOWED_VIDEO_MIMES = {
     "video/mp4",
@@ -97,56 +102,7 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _dispatch_analysis_job(job_id: str) -> str | None:
-    """將分析任務排入背景處理。若無可用 worker 或啟用 inline_worker_fallback，則自動啟動背景執行緒。"""
-    settings = get_settings()
-    if settings.inline_worker_fallback:
-        t = threading.Thread(target=run_video_analysis_job, args=(job_id,), daemon=True)
-        t.start()
-        return "inline_thread"
-
-    try:
-        redis_conn = Redis.from_url(settings.redis_url)
-        workers = Worker.all(connection=redis_conn)
-        active_analysis_workers = [w for w in workers if any(q.name == "gsl-analysis" for q in w.queues)]
-        if not active_analysis_workers:
-            t = threading.Thread(target=run_video_analysis_job, args=(job_id,), daemon=True)
-            t.start()
-            return "inline_thread_auto"
-
-        q = Queue("gsl-analysis", connection=redis_conn, default_timeout=settings.rq_job_timeout_sec)
-        rq_job = q.enqueue(run_video_analysis_job, job_id, job_timeout=settings.rq_job_timeout_sec)
-        return str(rq_job.id)
-    except Exception:
-        t = threading.Thread(target=run_video_analysis_job, args=(job_id,), daemon=True)
-        t.start()
-        return "inline_fallback"
-
-
 _COACH_REPORT_CACHE: dict[str, dict[str, Any]] = {}
-
-
-def _dispatch_export_job(export_id: str) -> None:
-    settings = get_settings()
-    if settings.inline_worker_fallback:
-        t = threading.Thread(target=run_export_job, args=(export_id,), daemon=True)
-        t.start()
-        return
-
-    try:
-        redis_conn = Redis.from_url(settings.redis_url)
-        workers = Worker.all(connection=redis_conn)
-        active_export_workers = [w for w in workers if any(q.name == "gsl-exports" for q in w.queues)]
-        if not active_export_workers:
-            t = threading.Thread(target=run_export_job, args=(export_id,), daemon=True)
-            t.start()
-            return
-
-        q = Queue("gsl-exports", connection=redis_conn, default_timeout=600)
-        q.enqueue(run_export_job, export_id, job_timeout=600)
-    except Exception:
-        t = threading.Thread(target=run_export_job, args=(export_id,), daemon=True)
-        t.start()
 
 
 @asynccontextmanager
@@ -176,12 +132,14 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["ETag", "Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id"],
+    expose_headers=["ETag", "Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id", "X-GSL-Media-Source"],
 )
 
+app.include_router(auth_router)
 app.include_router(audit_router)
 app.include_router(reference_swings_router)
 app.include_router(tracer_studio_router)
+app.include_router(swing_media_router)
 
 
 
@@ -191,6 +149,8 @@ async def request_id_middleware(request: Request, call_next: Any) -> Response:
     request.state.request_id = req_id
     response: Response = await call_next(request)
     response.headers["X-Request-Id"] = req_id
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -284,63 +244,6 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
 # ============================================================================
 # 2. Authentication
 # ============================================================================
-
-
-@app.post("/api/auth/login")
-def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
-    ensure_default_admin(db)
-    user = db.scalar(select(User).where(User.email == payload.email.strip().lower()))
-    if not user or not verify_password(user.password_hash, payload.password):
-        raise APIError(401, "AUTH_INVALID_CREDENTIALS", "電子郵件或密碼錯誤")
-
-    token = create_session_token(user)
-    s = get_settings()
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=(s.app_env == "production"),
-        max_age=86400 * 7,
-        path="/",
-    )
-    db.add(
-        AuditEvent(
-            actor_id=user.id,
-            object_type="user",
-            object_id=user.id,
-            action="login_success",
-            metadata_json={"email": user.email},
-        )
-    )
-    db.commit()
-    return {
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "username": user.username,
-            "role": user.role,
-        },
-        "access_token": token,
-    }
-
-
-@app.post("/api/auth/logout")
-def logout(response: Response) -> dict[str, str]:
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    return {"status": "logged_out"}
-
-
-@app.get("/api/auth/me")
-def get_me(current_user: User = Depends(get_current_user)) -> dict[str, Any]:
-    return {
-        "user": {
-            "id": current_user.id,
-            "email": current_user.email,
-            "username": current_user.username,
-            "role": current_user.role,
-        }
-    }
 
 
 # ============================================================================
@@ -498,12 +401,16 @@ def delete_session(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    sess = db.get(PracticeSession, session_id)
+    sess = db.get(PracticeSession, session_id, with_for_update=True)
     if not sess:
         raise APIError(404, "SESSION_NOT_FOUND", "找不到指定的練習場次")
     verify_owner(db, current_user, sess.owner_id, "practice_session", sess.id)
+    keys, uploads = collect_session_artifacts(db, sess)
+    pending = stage_dispatch(db, "gsl-maintenance", remove_session_artifacts, keys, uploads) if keys or uploads else None
     db.delete(sess)
     db.commit()
+    if keys or uploads:
+        dispatch_job(remove_session_artifacts, keys, uploads, dispatch_id=pending)
     return {"status": "deleted", "session_id": session_id}
 
 
@@ -530,6 +437,9 @@ def initiate_upload(
             "UPLOAD_TOO_LARGE",
             f"檔案大小超過單檔上限 ({s.max_upload_bytes} bytes)",
         )
+
+    if payload.part_size_bytes > MAX_PART_BYTES or math.ceil(payload.size_bytes / payload.part_size_bytes) > MAX_UPLOAD_PARTS:
+        raise APIError(422, "INVALID_PART_PLAN", "每片最多 8 MiB，分片總數不可超過 10,000")
 
     safe_name = sanitize_filename(payload.filename)
     ext = Path(safe_name).suffix.lower()
@@ -676,6 +586,8 @@ def sign_upload_part(
     if up.state in ("completed", "aborted"):
         raise APIError(400, "UPLOAD_INVALID_STATE", f"上傳任務狀態為 {up.state}，無法簽發分段 URL")
 
+    if payload.part_number > up.total_parts:
+        raise APIError(422, "INVALID_PART_NUMBER", "分片編號超出上傳計畫")
     storage = get_storage_service()
     presigned_s3_url = storage.sign_upload_part(up.storage_key, up.s3_upload_id, payload.part_number)
     return {
@@ -703,9 +615,19 @@ async def upload_part_content(
     if up.state in ("completed", "aborted"):
         raise APIError(400, "UPLOAD_INVALID_STATE", f"上傳狀態為 {up.state}，無法寫入分段")
 
-    body = await request.body()
-    if not body:
-        raise APIError(400, "EMPTY_PART_BODY", "分段內容不可為空")
+    if part_number < 1 or part_number > up.total_parts:
+        raise APIError(422, "INVALID_PART_NUMBER", "分片編號超出上傳計畫")
+    expected = min(up.part_size_bytes, up.expected_size_bytes - (part_number - 1) * up.part_size_bytes)
+    if expected <= 0 or expected > MAX_PART_BYTES:
+        raise APIError(422, "INVALID_PART_PLAN", "分片大小超出上傳計畫")
+    buffer = bytearray()
+    async for chunk in request.stream():
+        if len(buffer) + len(chunk) > expected:
+            raise APIError(413, "PART_TOO_LARGE", "分片大小超出上傳計畫")
+        buffer.extend(chunk)
+    if len(buffer) != expected:
+        raise APIError(422, "PART_SIZE_MISMATCH", "分片長度與上傳計畫不符")
+    body = bytes(buffer)
 
     storage = get_storage_service()
     try:
@@ -760,7 +682,7 @@ def complete_upload(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    up = db.get(Upload, upload_id)
+    up = db.get(Upload, upload_id, with_for_update=True)
     if not up:
         raise APIError(404, "UPLOAD_NOT_FOUND", "找不到上傳任務")
     verify_owner(db, current_user, up.owner_id, "upload", up.id)
@@ -795,15 +717,21 @@ def complete_upload(
         p.part_number: {"part_number": p.part_number, "etag": p.etag} for p in db_parts
     }
     for cp in payload.parts:
+        recorded = part_map.get(cp.part_number)
+        if recorded and recorded["etag"].strip('"') != cp.etag.strip('"'):
+            raise APIError(422, "PART_ETAG_MISMATCH", "分片 ETag 與已接收紀錄不符")
         part_map[cp.part_number] = {"part_number": cp.part_number, "etag": cp.etag}
 
-    if not part_map:
-        raise APIError(400, "UPLOAD_NO_PARTS", "尚未上傳任何分段，無法完成合併")
+    if set(part_map) != set(range(1, up.total_parts + 1)):
+        raise APIError(422, "UPLOAD_PARTS_INCOMPLETE", "尚有分片未上傳")
+    expected_sha = video.sha256 or payload.sha256
+    if video.sha256 and payload.sha256 and video.sha256.lower() != payload.sha256.lower():
+        raise APIError(422, "UPLOAD_SHA_MISMATCH", "原片校驗值與上傳計畫不符")
 
     storage = get_storage_service()
     try:
         head_info = storage.complete_multipart_upload(
-            up.storage_key, up.s3_upload_id, list(part_map.values())
+            up.storage_key, up.s3_upload_id, [part_map[n] for n in sorted(part_map)]
         )
     except Exception as exc:
         err_str = str(exc)
@@ -815,12 +743,41 @@ def complete_upload(
             ) from exc
         raise APIError(400, "STORAGE_COMPLETE_FAILED", f"分段合併失敗: {exc}") from exc
 
+    if int(head_info["size_bytes"]) != up.expected_size_bytes:
+        up.state = "failed"
+        video.ingest_status = "corrupt"
+        db.commit()
+        raise APIError(422, "UPLOAD_SIZE_MISMATCH", "合併後的影片大小與上傳計畫不符")
+
+    if get_settings().upload_validation_in_worker:
+        video.size_bytes = up.expected_size_bytes
+        video.sha256 = expected_sha
+        video.ingest_status = "uploaded_pending_validation"
+        up.state = "completed"
+        db.commit()
+        return {
+            "upload_id": up.id,
+            "video_id": video.id,
+            "state": "completed",
+            "validation_pending": True,
+            "size_bytes": video.size_bytes,
+            "idempotent_reused": False,
+        }
+
     # 下載至暫存進行 ffprobe 完整性與時長檢查（拒絕損毀檔、空檔或超過 30 分鐘限制之影片）
     s = get_settings()
     with tempfile.TemporaryDirectory(prefix="gsl_verify_") as tmp_dir:
         ext = Path(video.original_name).suffix or ".mp4"
         local_file = Path(tmp_dir) / f"verify{ext}"
         storage.download_to_path(up.storage_key, local_file)
+        with local_file.open("rb") as source:
+            verified_sha = hashlib.file_digest(source, "sha256").hexdigest()
+        if expected_sha and verified_sha != expected_sha.lower():
+            up.state = "failed"
+            video.ingest_status = "corrupt"
+            db.commit()
+            raise APIError(422, "UPLOAD_SHA_MISMATCH", "合併後的影片校驗值不符")
+        video.sha256 = verified_sha
         try:
             meta = probe_video_file(local_file, collect_pts=False)
         except VideoProbeError as exc:
@@ -849,8 +806,6 @@ def complete_upload(
         video.is_vfr = meta.is_vfr
         video.codec = meta.codec
         video.has_audio = meta.has_audio
-        if payload.sha256:
-            video.sha256 = payload.sha256
         video.ingest_status = "uploaded"
         up.state = "completed"
         db.commit()
@@ -911,7 +866,10 @@ def get_video_info(
 
     storage = get_storage_service()
     play_key = video.proxy_storage_key or video.storage_key
-    presigned_url = storage.generate_presigned_get_url(play_key)
+    presigned_url = (
+        None if video.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted"}
+        else storage.generate_presigned_get_url(play_key)
+    )
 
     return {
         "id": video.id,
@@ -948,6 +906,8 @@ def stream_video(
         raise APIError(404, "VIDEO_NOT_FOUND", "找不到指定的影片")
     verify_owner(db, current_user, video.owner_id, "video", video.id)
 
+    if video.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted"}:
+        raise APIError(409, "MEDIA_NOT_READY", "原片尚未通過驗證")
     storage = get_storage_service()
     if source == "original":
         # P1-C: Studio 專用 source=original 嚴格 original-only，絕不自動 fallback 到 proxy
@@ -973,50 +933,10 @@ def stream_video(
             raise APIError(404, "ORIGINAL_VIDEO_NOT_FOUND", "找不到高解析原始影片檔案，無法提供原片串流")
         raise APIError(404, "STORAGE_OBJECT_NOT_FOUND", "物件儲存中找不到影片檔案，可能伺服器重新啟動中")
 
-    actual_media_source = "original" if target_key == video.storage_key else "proxy"
-    common_headers = {
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=300",
-        "X-GSL-Media-Source": actual_media_source,
-        "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, X-GSL-Media-Source",
-    }
-
-    total_size = int(head["size_bytes"])
-    range_header = request.headers.get("range") or request.headers.get("Range")
-
-    if range_header and range_header.startswith("bytes="):
-        byte_range = range_header.replace("bytes=", "").strip()
-        start_str, end_str = (byte_range.split("-", 1) + [""])[:2]
-        start_byte = int(start_str) if start_str else 0
-        end_byte = int(end_str) if end_str else min(total_size - 1, start_byte + 4 * 1024 * 1024 - 1)
-        end_byte = min(end_byte, total_size - 1)
-        if start_byte >= total_size or start_byte > end_byte:
-            return Response(
-                status_code=416,
-                headers={"Content-Range": f"bytes */{total_size}", **common_headers},
-            )
-        obj = storage.get_object_range(target_key, start_byte, end_byte)
-        chunk_len = end_byte - start_byte + 1
-        return StreamingResponse(
-            obj["body"].iter_chunks(chunk_size=256 * 1024),
-            status_code=206,
-            media_type="video/mp4",
-            headers={
-                "Content-Range": f"bytes {start_byte}-{end_byte}/{total_size}",
-                "Content-Length": str(chunk_len),
-                **common_headers,
-            },
-        )
-
-    obj = storage.get_object_range(target_key)
-    return StreamingResponse(
-        obj["body"].iter_chunks(chunk_size=256 * 1024),
-        status_code=200,
-        media_type="video/mp4",
-        headers={
-            "Content-Length": str(total_size),
-            **common_headers,
-        },
+    return stream_media(
+        storage, target_key, int(head["size_bytes"]),
+        str(head.get("content_type") or "video/mp4"), request.headers.get("range"),
+        media_source="original" if target_key == video.storage_key else "proxy",
     )
 
 
@@ -1028,25 +948,19 @@ def _authorize_storage_key(db: Session, current_user: User, key: str) -> None:
     parts = clean_key.split("/")
     prefix = parts[0]
 
-    if prefix == "references":
+    if prefix == "references" and db.scalar(
+        select(ReferenceSwing.id).where(ReferenceSwing.storage_key.in_([key, clean_key])).limit(1)
+    ):
         return
-
-    if prefix in {"raw", "proxies", "thumbnails", "videos"} and len(parts) >= 2:
-        verify_owner(db, current_user, parts[1], "storage_object", clean_key)
-        return
-
-    if prefix == "exports":
-        if len(parts) >= 3 and parts[1] == "tracer":
-            verify_owner(db, current_user, parts[2], "tracer_export", clean_key)
-            return
-        if len(parts) >= 2:
-            verify_owner(db, current_user, parts[1], "export", clean_key)
-            return
 
     if prefix == "tracer" and len(parts) >= 3 and parts[1] == "tracks":
-        proj = db.get(TracerProject, parts[2])
-        if proj is not None:
-            verify_owner(db, current_user, proj.owner_id, "tracer_project", proj.id)
+        project = db.scalar(
+            select(TracerProject).join(TracerTrackRevision).where(
+                TracerProject.id == parts[2], TracerTrackRevision.storage_key.in_([key, clean_key]),
+            )
+        )
+        if project is not None:
+            verify_owner(db, current_user, project.owner_id, "tracer_project", project.id)
             return
 
     vid = db.scalar(
@@ -1061,10 +975,12 @@ def _authorize_storage_key(db: Session, current_user: User, key: str) -> None:
     )
     if vid is not None:
         verify_owner(db, current_user, vid.owner_id, "video", vid.id)
+        if vid.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted"}:
+            raise APIError(409, "MEDIA_NOT_READY", "原片尚未通過驗證")
         return
 
     exp = db.scalar(
-        select(ExportJob).where((ExportJob.storage_key == key) | (ExportJob.storage_key == clean_key))
+        select(ExportJob).where(ExportJob.storage_key.in_([key, clean_key]), ExportJob.state == "completed")
     )
     if exp is not None:
         verify_owner(db, current_user, exp.owner_id, "export", exp.id)
@@ -1078,7 +994,7 @@ def _authorize_storage_key(db: Session, current_user: User, key: str) -> None:
             | (TracerExportJob.sidecar_storage_key == clean_key)
         )
     )
-    if texp is not None:
+    if texp is not None and texp.state == "completed":
         verify_owner(db, current_user, texp.owner_id, "tracer_export", texp.id)
         return
 
@@ -1101,7 +1017,7 @@ def get_storage_file(
             media_type=head.get("content_type", "application/octet-stream"),
         )
     except Exception as exc:
-        raise APIError(404, "STORAGE_FILE_NOT_FOUND", f"找不到指定儲存物件: {exc}") from exc
+        raise APIError(404, "STORAGE_FILE_NOT_FOUND", "找不到指定儲存物件") from exc
 
 
 # ============================================================================
@@ -1117,11 +1033,17 @@ def enqueue_video_analysis(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """冪等排入背景分析任務：若該影片已有 queued 或活躍 running 任務且未指定 force，直接回傳既有 Job。"""
-    video = db.get(Video, video_id)
+    video = db.get(Video, video_id, with_for_update=True)
     if not video:
         raise APIError(404, "VIDEO_NOT_FOUND", "找不到指定的影片")
     verify_owner(db, current_user, video.owner_id, "video", video.id)
 
+    if video.ingest_status in {"uploading", "corrupt", "rejected_duration", "aborted"}:
+        raise APIError(409, "VIDEO_NOT_READY", "原片尚未成功驗證")
+    if force and db.scalar(select(AnalysisJob.id).where(
+        AnalysisJob.video_id == video.id, AnalysisJob.status.in_(["queued", "running"])
+    ).limit(1)):
+        raise APIError(409, "ANALYSIS_IN_PROGRESS", "目前已有分析工作")
     if not force:
         existing_job = db.scalar(
             select(AnalysisJob)
@@ -1132,21 +1054,11 @@ def enqueue_video_analysis(
             .order_by(desc(AnalysisJob.created_at))
         )
         if existing_job:
-            # 若為 running 但 heartbeat 逾時超過 180 秒，允許往下建立或重啟
-            is_stale = (
-                existing_job.status == "running"
-                and existing_job.heartbeat_at is not None
-                and (utcnow() - existing_job.heartbeat_at).total_seconds() > 180
-            )
-            if not is_stale:
-                return {
-                    "job_id": existing_job.id,
-                    "video_id": video.id,
-                    "status": existing_job.status,
-                    "stage": existing_job.stage,
-                    "progress": existing_job.progress,
-                    "idempotent_reused": True,
-                }
+            return {
+                "job_id": existing_job.id, "video_id": video.id,
+                "status": existing_job.status, "stage": existing_job.stage,
+                "progress": existing_job.progress, "idempotent_reused": True,
+            }
 
     s = get_settings()
     job = AnalysisJob(
@@ -1168,13 +1080,19 @@ def enqueue_video_analysis(
         ],
     )
     db.add(job)
+    db.flush()
+    pending = stage_dispatch(db, "gsl-analysis", run_video_analysis_job, job.id)
+    job.rq_job_id = f"gsl-{pending}" if pending else "inline"
     db.commit()
     db.refresh(job)
 
-    rq_id = _dispatch_analysis_job(job.id)
-    if rq_id:
-        job.rq_job_id = rq_id
-        db.commit()
+    try:
+        dispatch_job(run_video_analysis_job, job.id, dispatch_id=pending)
+    except Exception:
+        job.status = "failed"
+        job.error_code = "QUEUE_UNAVAILABLE"
+        job.error_message = "無法派送分析，請稍後重試"
+    db.commit()
 
     return {
         "job_id": job.id,
@@ -1264,12 +1182,17 @@ def retry_job(
         }
     )
     job.logs_json = logs
+    pending = stage_dispatch(db, "gsl-analysis", run_video_analysis_job, job.id)
+    job.rq_job_id = f"gsl-{pending}" if pending else "inline"
     db.commit()
 
-    rq_id = _dispatch_analysis_job(job.id)
-    if rq_id:
-        job.rq_job_id = rq_id
-        db.commit()
+    try:
+        dispatch_job(run_video_analysis_job, job.id, dispatch_id=pending)
+    except Exception:
+        job.status = "failed"
+        job.error_code = "QUEUE_UNAVAILABLE"
+        job.error_message = "無法派送分析，請稍後重試"
+    db.commit()
 
     return {
         "id": job.id,
@@ -1749,21 +1672,10 @@ def get_swing_deep_insight(
     serialized = _serialize_segment(db, seg, include_detail=True)
     action_diffs = [ActionDifference(**d) for d in serialized.get("action_differences", [])]
     target_diff = next((d for d in action_diffs if d.id == diff_id), None)
-    if not target_diff:
-        if action_diffs:
-            target_diff = action_diffs[0]
-        else:
-            target_diff = ActionDifference(
-                id="default_diff",
-                title="動作協調與穩定性分析",
-                phase="top",
-                time_ms=seg.start_ms,
-                magnitude="基準動作",
-                evidence_text="依據可觀測 2D 關節座標分析。",
-                suggested_cue="維持體感流暢度。",
-                retest_target="完成揮桿穩定平衡。",
-                confidence=0.85,
-            )
+    if target_diff is None:
+        if diff_id or not action_diffs:
+            raise APIError(422, "INSUFFICIENT_COACH_EVIDENCE", "這一球目前沒有可用的動作證據")
+        target_diff = action_diffs[0]
 
     report = generate_deep_vision_insight(target_diff, serialized)
     return report.model_dump()
@@ -1991,7 +1903,9 @@ async def get_session_report(
     user_setting = db.scalar(select(UserSetting).where(UserSetting.owner_id == current_user.id))
     s_cfg = get_settings()
     provider_type = (user_setting.llm_provider if user_setting else None) or s_cfg.llm_provider
-    api_key = (user_setting.llm_api_key_secret if user_setting else None) or s_cfg.llm_api_key
+    external_allowed = s_cfg.enable_external_llm and s_cfg.app_env != "production"
+    configured_key = s_cfg.gemini_api_key if provider_type == "gemini" else s_cfg.llm_api_key
+    api_key = (user_setting.llm_api_key_secret if user_setting else None) or configured_key
 
     summary_dict = {
         "session_id": sess.id,
@@ -2007,7 +1921,7 @@ async def get_session_report(
     }
 
     coach_provider: GolfCoachProvider
-    if s_cfg.enable_external_llm and provider_type == "gemini" and api_key:
+    if external_allowed and provider_type == "gemini" and api_key:
         chosen_model = (
             (user_setting.llm_model.strip() if user_setting and user_setting.llm_model else None)
             or s_cfg.gemini_model
@@ -2017,25 +1931,29 @@ async def get_session_report(
             api_key=api_key,
             model=chosen_model,
         )
-    elif s_cfg.enable_external_llm and provider_type == "openai-compatible" and api_key:
+    elif external_allowed and provider_type == "openai-compatible" and api_key:
         coach_provider = OpenAICompatibleCoachProvider(
             api_key=api_key,
-            base_url=(user_setting.llm_base_url if user_setting else s_cfg.llm_base_url),
+            base_url=s_cfg.llm_base_url,
             model=(user_setting.llm_model if user_setting else s_cfg.llm_model),
-            max_budget_usd=max(1.0, s_cfg.llm_max_budget_usd),
+            max_budget_usd=s_cfg.llm_max_budget_usd,
         )
     else:
         coach_provider = RuleBasedCoachProvider()
 
     regenerate = request.query_params.get("regenerate") in ("true", "1")
-    active_provider = provider_type if s_cfg.enable_external_llm else "none"
-    cache_key = f"{sess.id}:{len(serialized_swings)}:{active_provider}"
+    active_provider = provider_type if external_allowed and api_key else "none"
+    evidence = json.dumps([summary_dict, serialized_swings], sort_keys=True, default=str)
+    evidence_hash = hashlib.sha256(evidence.encode()).hexdigest()
+    cache_key = f"{sess.owner_id}:{sess.id}:{active_provider}:{evidence_hash}"
 
     if not regenerate and cache_key in _COACH_REPORT_CACHE:
         coach_report_data = _COACH_REPORT_CACHE[cache_key]
     else:
         coach_report = await coach_provider.generate_feedback(summary_dict, serialized_swings)
         coach_report_data = coach_report.model_dump()
+        if len(_COACH_REPORT_CACHE) >= 128:
+            _COACH_REPORT_CACHE.pop(next(iter(_COACH_REPORT_CACHE)))
         _COACH_REPORT_CACHE[cache_key] = coach_report_data
 
     return {
@@ -2100,10 +2018,17 @@ def create_export(
         expires_at=utcnow() + timedelta(days=get_settings().data_retention_days),
     )
     db.add(exp)
+    db.flush()
+    pending = stage_dispatch(db, "gsl-exports", run_export_job, exp.id, timeout=600)
     db.commit()
     db.refresh(exp)
 
-    _dispatch_export_job(exp.id)
+    try:
+        dispatch_job(run_export_job, exp.id, dispatch_id=pending)
+    except Exception:
+        exp.state = "failed"
+        exp.error_message = "無法派送匯出，請稍後重新提交"
+        db.commit()
     db.refresh(exp)
 
     return {

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, getAuthToken } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -28,10 +28,6 @@ export default function SettingsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!getAuthToken()) {
-      router.push("/login");
-      return;
-    }
     apiFetch<any>("/api/settings")
       .then((s) => {
         setDefaultClub(s.default_club || "7I");

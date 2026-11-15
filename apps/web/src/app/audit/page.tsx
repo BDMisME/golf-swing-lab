@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from "react";
 import Link from "next/link";
-import { apiFetch, API_BASE_URL, getAuthToken } from "@/lib/api";
+import { apiFetch, API_BASE_URL } from "@/lib/api";
 
 interface SwingEventRecord {
   time_ms: number;
@@ -360,9 +360,7 @@ export default function GoldenAuditPage() {
                 preload="metadata"
                 onTimeUpdate={handleTimeUpdate}
                 className="aspect-video w-full"
-                src={`${API_BASE_URL}/api/videos/${activeSet.matched_video_id}/stream?token=${encodeURIComponent(
-                  getAuthToken() || ""
-                )}#t=${(selectedSwing.start_ms / 1000).toFixed(2)},${(selectedSwing.end_ms / 1000).toFixed(2)}`}
+                src={`${API_BASE_URL}/api/videos/${activeSet.matched_video_id}/stream#t=${(selectedSwing.start_ms / 1000).toFixed(2)},${(selectedSwing.end_ms / 1000).toFixed(2)}`}
               />
             ) : (
               <div className="flex aspect-video w-full flex-col items-center justify-center p-6 text-center text-xs text-gray-400">

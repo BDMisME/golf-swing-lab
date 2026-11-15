@@ -37,7 +37,7 @@ import numpy as np
 import WebKit
 from sqlalchemy import select
 
-from apps.api.auth import create_session_token
+from apps.api.auth import create_browser_session, create_session_token
 from apps.api.db import SessionLocal
 from apps.api.models import SwingSegment, TracerProject, User, Video
 from apps.worker.tracer_tasks import (
@@ -66,7 +66,7 @@ from packages.analysis.tracer.studio_exporter import (
 from packages.analysis.tracer.transforms import compute_output_layout
 
 
-def prepare_e2e_project() -> tuple[str, str]:
+def prepare_e2e_project() -> tuple[str, str, str]:
     """Create or reset a dedicated TracerProject on 11s_iphone.mov with 0-point Shot track for full E2E interactive testing."""
     from fastapi.testclient import TestClient
     from apps.api.main import app
@@ -79,6 +79,8 @@ def prepare_e2e_project() -> tuple[str, str]:
         user = db.get(User, seg.owner_id) or db.scalar(select(User).order_by(User.created_at.asc()))
         assert user is not None, "No user found in DB"
         token = create_session_token(user)
+        browser_cookie = create_browser_session(db, user)
+        db.commit()
 
     client = TestClient(app)
     resp = client.post(
@@ -92,7 +94,7 @@ def prepare_e2e_project() -> tuple[str, str]:
     )
     assert resp.status_code in (200, 201), resp.text
     project_id = resp.json()["id"]
-    return project_id, token
+    return project_id, token, browser_cookie
 
 
 def wait_http(url: str, timeout_sec: float = 25.0) -> bool:
@@ -180,7 +182,7 @@ def fetch_project_detail_api(project_id: str, token: str, port: int = 28000) -> 
 
 
 def run_verification(sabotage: str = "none") -> dict[str, Any]:
-    project_id, token = prepare_e2e_project()
+    project_id, token, browser_cookie = prepare_e2e_project()
     print(f"=== Prepared E2E TracerProject: {project_id} (Sabotage mode: {sabotage}) ===")
 
     # P0-A: 紀錄正式版 /Applications/Golf Swing Lab.app 測試前 checksum
@@ -235,9 +237,7 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
 
         init_js = f"""
         try {{
-            window.localStorage.setItem('gsl_token', {json.dumps(token)});
-            window.localStorage.setItem('token', {json.dumps(token)});
-            document.cookie = 'gsl_session=' + {json.dumps(token)} + '; path=/';
+            document.cookie = 'gsl_session=' + {json.dumps(browser_cookie)} + '; path=/; SameSite=Lax';
         }} catch (e) {{}}
         window.__GSL_JS_ERRORS__ = [];
         window.addEventListener('error', function(ev) {{
@@ -363,7 +363,8 @@ def run_verification(sabotage: str = "none") -> dict[str, Any]:
                 const rect = canvas.getBoundingClientRect();
                 const clientX = rect.left + rect.width * normX;
                 const clientY = rect.top + rect.height * normY;
-                const evt = new MouseEvent(type, {
+                const pointerType = type.replace("mouse", "pointer");
+                const evt = new PointerEvent(pointerType, { pointerId: 1, pointerType: "mouse", isPrimary: true,
                     bubbles: true,
                     cancelable: true,
                     view: window,

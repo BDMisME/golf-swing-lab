@@ -18,6 +18,7 @@ import type {
 
 export type StudioEditToolMode =
   | "inspect"
+  | "assist_anchor"
   | "add_point"
   | "move_point"
   | "delete_point"
@@ -27,6 +28,7 @@ export type StudioEditToolMode =
 
 interface TracerCanvasEditorProps {
   videoUrl: string;
+  playbackOriginPtsUs?: number;
    fallbackVideoUrl?: string;
   onVideoSourceFallback?: () => void;
   uprightWidth: number;
@@ -46,6 +48,7 @@ interface TracerCanvasEditorProps {
   activeTrackType: TrackType;
   toolMode: StudioEditToolMode;
   showAnchorPoints: boolean;
+  onAssistAnchor?: (ptsUs: number, x: number, y: number) => void;
   onPointEdit: (op: {
     op: "add" | "move" | "delete";
     source_pts_us: number;
@@ -92,6 +95,7 @@ function blendHexColors(hex1: string, hex2: string, factor: number): string {
 
 export default function TracerCanvasEditor({
   videoUrl,
+  playbackOriginPtsUs = 0,
   fallbackVideoUrl,
   onVideoSourceFallback,
   uprightWidth,
@@ -112,6 +116,7 @@ export default function TracerCanvasEditor({
   toolMode,
   showAnchorPoints,
   onPointEdit,
+  onAssistAnchor,
   onSpatialAnchorSet,
 }: TracerCanvasEditorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -227,6 +232,10 @@ export default function TracerCanvasEditor({
         for (let i = 0; i < visibleSwing.length - 1; i++) {
           const p1 = visibleSwing[i];
           const p2 = visibleSwing[i + 1];
+          const isGuided = [p1, p2].some((point) => point.error_flags.some((flag) => (
+            flag === "assisted_anchor_v1" || flag === "assisted_flow_v1"
+          )));
+          if (isGuided && p1.linked_pts_us !== p2.source_pts_us && p2.linked_pts_us !== p1.source_pts_us) continue;
           const ageUs = Math.max(0, renderPtsUs - p2.source_pts_us);
           if (swingCfg.style === "Tail" && ageUs > tailDecayUs) continue;
 
@@ -589,7 +598,7 @@ export default function TracerCanvasEditor({
     }
 
     const recordFrameSync = (mediaTimeSec: number, perfNow: number) => {
-      const nowUs = Math.round(mediaTimeSec * 1_000_000);
+      const nowUs = Math.round(mediaTimeSec * 1_000_000) + playbackOriginPtsUs;
       if (typeof window !== "undefined") {
         const stats = (window as any).__GSL_FRAME_SYNC_STATS__;
         if (stats) {
@@ -621,7 +630,7 @@ export default function TracerCanvasEditor({
       }
 
       if (isPlaying && nowUs >= clipEndPtsUs) {
-        v.currentTime = clipStartPtsUs / 1_000_000.0;
+        v.currentTime = Math.max(0, (clipStartPtsUs - playbackOriginPtsUs) / 1_000_000);
         currentPtsRef.current = clipStartPtsUs;
         onPtsUsChange(clipStartPtsUs);
         drawOverlay(clipStartPtsUs);
@@ -672,7 +681,7 @@ export default function TracerCanvasEditor({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [isPlaying, clipStartPtsUs, clipEndPtsUs, onPtsUsChange, drawOverlay]);
+  }, [isPlaying, clipStartPtsUs, clipEndPtsUs, onPtsUsChange, drawOverlay, playbackOriginPtsUs]);
 
   // P0-2: 暴露 WebKit 實機指定 PTS 畫布擷取輔助函式供真實像素級 Parity 驗證腳本呼叫
   useEffect(() => {
@@ -700,23 +709,23 @@ export default function TracerCanvasEditor({
   useEffect(() => {
     const v = videoRef.current;
     if (!v || isPlaying) return;
-    const targetSec = currentPtsUs / 1_000_000.0;
-    if (Math.abs(v.currentTime - targetSec) > 0.008) {
+    const targetSec = Math.max(0, (currentPtsUs - playbackOriginPtsUs) / 1_000_000);
+    if (Math.abs(v.currentTime - targetSec) > 0.0005) {
       try {
         v.currentTime = targetSec;
       } catch {
         // ignore seek before metadata loaded
       }
     }
-  }, [currentPtsUs, isPlaying]);
+  }, [currentPtsUs, isPlaying, playbackOriginPtsUs]);
 
   // 控制播放與區間循環
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     if (isPlaying) {
-      const startSec = clipStartPtsUs / 1_000_000.0;
-      const endSec = clipEndPtsUs / 1_000_000.0;
+      const startSec = Math.max(0, (clipStartPtsUs - playbackOriginPtsUs) / 1_000_000);
+      const endSec = Math.max(0, (clipEndPtsUs - playbackOriginPtsUs) / 1_000_000);
       if (v.currentTime < startSec || v.currentTime >= endSec) {
         v.currentTime = startSec;
       }
@@ -727,7 +736,7 @@ export default function TracerCanvasEditor({
   }, [isPlaying, clipStartPtsUs, clipEndPtsUs, onPlayingChange]);
 
   const resolveCanvasEventNorm = (
-    e: React.MouseEvent<HTMLCanvasElement>
+    e: React.PointerEvent<HTMLCanvasElement>
   ): [number, number] => {
     const canvas = canvasRef.current;
     if (!canvas) return [0.5, 0.5];
@@ -756,9 +765,14 @@ export default function TracerCanvasEditor({
     );
   };
 
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const [xNorm, yNorm] = resolveCanvasEventNorm(e);
 
+    if (toolMode === "assist_anchor") {
+      const video = videoRef.current;
+      if (video && !video.seeking && video.readyState >= 2) onAssistAnchor?.(currentPtsUs, xNorm, yNorm);
+      return;
+    }
     if (toolMode === "set_launch") {
       onSpatialAnchorSet("launch", [xNorm, yNorm]);
       return;
@@ -801,7 +815,7 @@ export default function TracerCanvasEditor({
     }
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const [xNorm, yNorm] = resolveCanvasEventNorm(e);
     if (draggingPointPts !== null) {
       setDragPreviewNorm([xNorm, yNorm]);
@@ -811,7 +825,7 @@ export default function TracerCanvasEditor({
     setHoveredPoint(nearest);
   };
 
-  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (draggingPointPts !== null) {
       const [xNorm, yNorm] = resolveCanvasEventNorm(e);
       onPointEdit({
@@ -845,18 +859,19 @@ export default function TracerCanvasEditor({
             }
           }}
           onSeeked={(e) => {
-            const nowUs = Math.round(e.currentTarget.currentTime * 1_000_000);
+            const nowUs = Math.round(e.currentTarget.currentTime * 1_000_000) + playbackOriginPtsUs;
             drawOverlay(nowUs);
           }}
         />
         <canvas
           ref={canvasRef}
           data-testid="tracer-studio-canvas"
-          onMouseDown={handleCanvasMouseDown}
-          onMouseMove={handleCanvasMouseMove}
-          onMouseUp={handleCanvasMouseUp}
+          onPointerDown={handleCanvasMouseDown}
+          onPointerMove={handleCanvasMouseMove}
+          onPointerUp={handleCanvasMouseUp}
+          onPointerCancel={() => { setDraggingPointPts(null); setDragPreviewNorm(null); }}
           className={`absolute inset-0 w-full h-full object-contain ${
-            toolMode === "inspect" ? "cursor-pointer" : "cursor-crosshair"
+            toolMode === "inspect" ? "cursor-pointer" : "cursor-crosshair touch-none"
           }`}
         />
 
