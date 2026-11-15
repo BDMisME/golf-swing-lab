@@ -222,7 +222,7 @@ export interface TracerProjectDetail {
   source_video_sha256: string;
   coordinate_space_version: number;
   video_stream_url: string;
-  original_video_stream_url: string;
+  original_video_stream_url: string | null;
   clip_start_pts_us: number;
   clip_end_pts_us: number;
   geometry: {

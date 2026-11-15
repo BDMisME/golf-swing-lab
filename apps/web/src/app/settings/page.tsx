@@ -25,6 +25,7 @@ export default function SettingsPage() {
   const [hasSavedKey, setHasSavedKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!getAuthToken()) {
@@ -51,6 +52,7 @@ export default function SettingsPage() {
     e.preventDefault();
     setSaving(true);
     setBanner(null);
+    setErrorMsg(null);
     try {
       const payload: any = {
         default_club: defaultClub,
@@ -74,6 +76,8 @@ export default function SettingsPage() {
       setBanner(
         "已儲存個人球桿設定與評分權重（系統已自動正規化權重總和為 100% 並重算所有現有揮桿分數）！"
       );
+    } catch (err: any) {
+      setErrorMsg(`儲存設定失敗：${err?.message || "未知錯誤"}`);
     } finally {
       setSaving(false);
     }
@@ -101,6 +105,15 @@ export default function SettingsPage() {
       {banner && (
         <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/50 p-4 text-xs text-emerald-200">
           {banner}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-500/40 bg-red-950/50 p-4 text-xs text-red-200"
+        >
+          {errorMsg}
         </div>
       )}
 

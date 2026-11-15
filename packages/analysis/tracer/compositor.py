@@ -185,8 +185,8 @@ def _compute_patch_color_similarity(
     # 取 MP4 解碼幀中對應畫線遮罩區域的前景平均色彩 (避免背景草地/地板顏色污染)
     m_mean_bgr = np.mean(m_patch[c_mask], axis=0)
 
-    c_pix = np.uint8([[c_mean_bgr]])
-    m_pix = np.uint8([[m_mean_bgr]])
+    c_pix = np.asarray([[c_mean_bgr]], dtype=np.uint8)
+    m_pix = np.asarray([[m_mean_bgr]], dtype=np.uint8)
     c_hsv = cv2.cvtColor(c_pix, cv2.COLOR_BGR2HSV)[0, 0]
     m_hsv = cv2.cvtColor(m_pix, cv2.COLOR_BGR2HSV)[0, 0]
 

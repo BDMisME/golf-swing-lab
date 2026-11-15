@@ -19,13 +19,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.auth import get_current_user, get_optional_current_user
+from apps.api.auth import get_current_user
 from apps.api.db import get_db
 from apps.api.models import User, Video
 from packages.analysis.evaluation.golden_registry import (
     GoldenSetRegistry,
     get_golden_registry,
-    golden_registry,
 )
 
 logger = logging.getLogger(__name__)

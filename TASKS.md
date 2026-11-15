@@ -4,6 +4,14 @@
 > - `[x]` 已完成並通過實測驗證 (`PASS`)
 > - `[!]` 外部條件阻擋 (`EXTERNAL_BLOCKER`) 或需外部獨立盲測真值驗證 (`NOT_VALIDATED`)
 
+## Round 30: 全專案深度重審、靜態檢查與安全修復、暨 ChatGPT Sol 6.1 交接規範 (2026-11-15)
+- [x] **安全強化（Storage 穿越與 IDOR）**：修補 `LocalStorageService._resolve` symlink/路徑穿越防護與 `/api/storage/file` 跨物件 `verify_owner` 權限隔離，並補齊 `tests/test_storage_security_guards.py`
+- [x] **Worker 與契約修復**：修復 `apps/worker/tracer_tasks.py`（`PracticeSession` 查詢、`_ModelSpec`、`ctx.timeline` 防護、`project=project` 傳遞）及前後端 `original_video_stream_url` nullable 契約對齊
+- [x] **前端錯誤處理與下載驗證**：修復 `/exports` 輪詢與驗證下載、`/sessions/[id]` 匯出狀態讀取與錯誤提示、`/settings` 儲存錯誤橫幅及 `tracer_studio.test.ts` 型別補齊
+- [x] **靜態型別與 Lint 清零**：修正後端 46 個 `mypy` 錯誤與 27 個 `ruff` 警告，全倉 `mypy`、`ruff`、前端 `lint`、`vitest` 與 `next build` 全數通過
+- [x] **ChatGPT Sol 6.1 交接說明書與 Prompt**：產出 [docs/SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md](file:///Users/mathew/Desktop/Golf_Swing_Lab/docs/SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md)
+- [!] **Live Postgres 整合測試與真實 Golden Set 盲測**：環境未啟動 Docker Postgres (`localhost:25432`) 故 25 個 live DB 整合測試未於本輪重跑通過；Gate 2/Gate 3 仍待真實 10–30 分鐘 iPhone DTL 盲測驗證 (`BLOCKED / NOT_VALIDATED`)
+
 ## Round 29: Golf Swing Lab R4 — PR #4 第三輪獨立審查暨 Beta 發行前最後驗收 (2026-11-02)
 - [x] **P0-A：獨立測試版 Mac App Bundle 實機運行驗收** (`PASS`)
   - 新增 `scripts/verify_r4_mac_bundle.py`，以 Mach-O 二進位檔實機啟動 `/tmp/Golf Swing Lab R4 Test.app/Contents/MacOS/GolfSwingLab` (PID 74137)。

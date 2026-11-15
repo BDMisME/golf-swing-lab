@@ -9,7 +9,6 @@ Golf Tracer Studio R4 — Deterministic Multi-Pass Flight FX Renderer (`fx_rende
 """
 
 import math
-from typing import Any
 
 import cv2
 import numpy as np
@@ -123,7 +122,7 @@ def _render_swing_tracer_layer(
 
     # 1. 若啟用不確定度帶，先繪製半透明誤差圈
     if cfg.show_uncertainty_band:
-        for pt, (px, py) in zip(points, projected):
+        for pt, (px, py) in zip(points, projected, strict=False):
             rad = max(2, scale_width_at_1080(layout, min(28.0, pt.uncertainty_px)))
             col = _resolve_swing_phase_bgr(pt.phase, cfg)
             cv2.circle(glow_layer, (int(round(px)), int(round(py))), rad, col, -1, cv2.LINE_AA)
@@ -165,7 +164,7 @@ def _render_swing_tracer_layer(
         pt2_i = (int(round(xy2[0])), int(round(xy2[1])))
 
         cv2.line(core_layer, pt1_i, pt2_i, seg_col, seg_width, cv2.LINE_AA)
-        cv2.line(alpha_layer, pt1_i, pt2_i, float(seg_alpha), seg_width, cv2.LINE_AA)
+        cv2.line(alpha_layer, pt1_i, pt2_i, (float(seg_alpha),), seg_width, cv2.LINE_AA)
 
         if cfg.style in (TracerStyleName.NEON, TracerStyleName.BEAM, TracerStyleName.PULSE) and base_glow_r > 0:
             glow_w = max(seg_width + 2, int(round(seg_width * 2.2)))
@@ -182,7 +181,7 @@ def _render_swing_tracer_layer(
             r_top = max(5, scale_width_at_1080(layout, 9.0))
             col_top = parse_hex_to_bgr(cfg.backswing_color_hex)
             cv2.circle(core_layer, (int(round(tx)), int(round(ty))), r_top, col_top, 2, cv2.LINE_AA)
-            cv2.circle(alpha_layer, (int(round(tx)), int(round(ty))), r_top + 2, float(cfg.opacity), -1, cv2.LINE_AA)
+            cv2.circle(alpha_layer, (int(round(tx)), int(round(ty))), r_top + 2, (float(cfg.opacity),), -1, cv2.LINE_AA)
 
     if cfg.show_impact_marker and impact_pts_us is not None:
         imp_pt = _find_closest_point(points, impact_pts_us, max_delta_us=65_000)
@@ -192,7 +191,7 @@ def _render_swing_tracer_layer(
             col_imp = parse_hex_to_bgr(cfg.downswing_color_hex)
             cv2.circle(core_layer, (int(round(ix)), int(round(iy))), r_imp, (255, 255, 255), 2, cv2.LINE_AA)
             cv2.circle(glow_layer, (int(round(ix)), int(round(iy))), r_imp * 2, col_imp, -1, cv2.LINE_AA)
-            cv2.circle(alpha_layer, (int(round(ix)), int(round(iy))), r_imp + 2, float(cfg.opacity), -1, cv2.LINE_AA)
+            cv2.circle(alpha_layer, (int(round(ix)), int(round(iy))), r_imp + 2, (float(cfg.opacity),), -1, cv2.LINE_AA)
 
     return _composite_glow_and_core(
         base_bgr=canvas_bgr,
@@ -267,7 +266,7 @@ def _render_shot_tracer_layer(
 
             seg_alpha = min(1.0, cfg.opacity * pulse_boost * (0.72 if is_pred else 1.0))
             cv2.line(core_layer, p1_i, p2_i, seg_col, seg_w, cv2.LINE_AA)
-            cv2.line(alpha_layer, p1_i, p2_i, float(seg_alpha), seg_w, cv2.LINE_AA)
+            cv2.line(alpha_layer, p1_i, p2_i, (float(seg_alpha),), seg_w, cv2.LINE_AA)
 
             if cfg.style != TracerStyleName.CLEAN and base_glow_r > 0:
                 cv2.line(glow_layer, p1_i, p2_i, seg_col, max(seg_w + 2, int(round(seg_w * 2.4))), cv2.LINE_AA)
@@ -302,7 +301,7 @@ def _render_shot_tracer_layer(
                     p1_i = (int(round(float(pt_a[0]))), int(round(float(pt_a[1]))))
                     p2_i = (int(round(float(pt_b[0]))), int(round(float(pt_b[1]))))
                     cv2.line(core_layer, p1_i, p2_i, col_secondary, art_w, cv2.LINE_AA)
-                    cv2.line(alpha_layer, p1_i, p2_i, float(cfg.opacity * 0.55), art_w, cv2.LINE_AA)
+                    cv2.line(alpha_layer, p1_i, p2_i, (float(cfg.opacity * 0.55),), art_w, cv2.LINE_AA)
                     u += draw_len
                 else:
                     gap_rem = step_len - phase
@@ -318,7 +317,7 @@ def _render_shot_tracer_layer(
             flash_r = max(6, scale_width_at_1080(layout, 14.0))
             cv2.circle(glow_layer, (int(round(lx)), int(round(ly))), flash_r * 2, col_primary, -1, cv2.LINE_AA)
             cv2.circle(core_layer, (int(round(lx)), int(round(ly))), flash_r // 2, (255, 255, 255), -1, cv2.LINE_AA)
-            cv2.circle(alpha_layer, (int(round(lx)), int(round(ly))), flash_r, float(cfg.opacity), -1, cv2.LINE_AA)
+            cv2.circle(alpha_layer, (int(round(lx)), int(round(ly))), flash_r, (float(cfg.opacity),), -1, cv2.LINE_AA)
 
     # 繪製最高點標記 (Apex Marker)
     if cfg.show_apex_marker and len(all_shot_points) >= 3:
@@ -327,7 +326,7 @@ def _render_shot_tracer_layer(
             ax, ay = project_track_point_to_output_px(apex_pt, layout)
             apex_r = max(5, scale_width_at_1080(layout, 8.0))
             cv2.circle(core_layer, (int(round(ax)), int(round(ay))), apex_r, (255, 255, 255), 2, cv2.LINE_AA)
-            cv2.circle(alpha_layer, (int(round(ax)), int(round(ay))), apex_r + 2, float(cfg.opacity), -1, cv2.LINE_AA)
+            cv2.circle(alpha_layer, (int(round(ax)), int(round(ay))), apex_r + 2, (float(cfg.opacity),), -1, cv2.LINE_AA)
 
     # 繪製落點光環 (Landing Ring — 僅在已抵達最後點時顯示)
     if cfg.show_landing_ring and all_shot_points and current_pts_us >= all_shot_points[-1].source_pts_us:
@@ -353,7 +352,7 @@ def _render_shot_tracer_layer(
             0.0,
             0.0,
             360.0,
-            float(cfg.opacity * 0.85),
+            (float(cfg.opacity * 0.85),),
             2,
             cv2.LINE_AA,
         )

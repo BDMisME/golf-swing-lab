@@ -246,12 +246,13 @@ def resolve_segment_context(
         tms = ev.get("time_ms")
         if ename and tms is not None:
             ev_map[ename] = int(tms)
-            ev_conf[ename] = float(ev.get("confidence") if ev.get("confidence") is not None else 0.7)
+            raw_conf = ev.get("confidence")
+            ev_conf[ename] = float(raw_conf) if raw_conf is not None else 0.7
 
-    takeaway_ms = ev_map.get("takeaway") if "takeaway" in ev_map else ev_map.get("address", start_ms)
-    finish_ms = ev_map.get("finish") if "finish" in ev_map else ev_map.get("follow_through", end_ms)
-    takeaway_us = _to_pts(takeaway_ms, "takeaway")
-    finish_us = _to_pts(finish_ms, "finish")
+    takeaway_ms = ev_map["takeaway"] if "takeaway" in ev_map else ev_map.get("address", start_ms)
+    finish_ms = ev_map["finish"] if "finish" in ev_map else ev_map.get("follow_through", end_ms)
+    takeaway_us = _to_pts(int(takeaway_ms if takeaway_ms is not None else start_ms), "takeaway")
+    finish_us = _to_pts(int(finish_ms if finish_ms is not None else end_ms), "finish")
 
     top_us: int | None = None
     top_source = "missing"

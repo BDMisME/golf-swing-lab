@@ -320,8 +320,8 @@ class GoldenSetRegistry:
                     )
 
         payload = model.model_dump(mode="json")
-        with open(target_file, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, ensure_ascii=False)
+        with open(target_file, "w", encoding="utf-8") as fp:
+            json.dump(payload, fp, indent=2, ensure_ascii=False)
         logger.info(f"Golden Set {model.dataset_id} 已成功儲存至 {target_file}")
 
     def update_swing_event(

@@ -12,7 +12,7 @@ import hashlib
 import logging
 from pathlib import Path
 import tempfile
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from apps.api.db import SessionLocal
 from apps.api.models import (
     PoseArtifact,
+    PracticeSession,
     SwingEvent,
     SwingSegment,
     TracerAnchorRevision,
@@ -96,9 +97,19 @@ def _file_sha256_or_none(path: Path) -> str | None:
     return h.hexdigest()
 
 
+class _ModelSpec(TypedDict):
+    id: str
+    model_role: str
+    display_name: str
+    path: Path
+    license_spdx: str
+    missing_status: str
+    notes: str
+
+
 def ensure_tracer_model_registry(db: Session) -> list[TracerModelRegistry]:
     """盤點並更新本機 3 個核心 CV 模型之 SHA256 與可用狀態。"""
-    specs = [
+    specs: list[_ModelSpec] = [
         {
             "id": "golf_ball_yolov8n",
             "model_role": "ball_detector",
@@ -185,10 +196,10 @@ def _load_segment_context_from_db(
     pose_art = db.scalar(select(PoseArtifact).where(PoseArtifact.segment_id == segment.id))
     keyframes = list(pose_art.keyframes_json) if (pose_art and pose_art.keyframes_json) else []
     q_meta = dict(pose_art.quality_metadata) if (pose_art and pose_art.quality_metadata) else {}
-    raw_info = dict(video.raw_info_json) if getattr(video, "raw_info_json", None) else {}
+    sess = db.get(PracticeSession, video.session_id)
 
-    view_angle = str(q_meta.get("view_angle") or raw_info.get("camera_angle") or "DTL")
-    handedness = str(q_meta.get("handedness") or raw_info.get("handedness") or "right")
+    view_angle = str(q_meta.get("view_angle") or (sess.camera_angle if sess else None) or "DTL")
+    handedness = str(q_meta.get("handedness") or (sess.handedness if sess else None) or "right")
 
     # P1-2: 若專案已有作用中之 TracerAnchorRevision，傳入 anchor_override 使重新分析使用 Studio 修正之 Impact/Top/Launch 錨點
     anchor_override: dict[str, Any] | None = None
@@ -293,8 +304,8 @@ def run_tracer_analysis_job(
                 "rotation_deg": ctx.geometry.rotation_deg,
                 "upright_width": ctx.geometry.upright_width,
                 "upright_height": ctx.geometry.upright_height,
-                "fps": ctx.timeline.nominal_fps,
-                "is_vfr": ctx.timeline.is_vfr,
+                "fps": ctx.timeline.nominal_fps if ctx.timeline is not None else 30.0,
+                "is_vfr": ctx.timeline.is_vfr if ctx.timeline is not None else False,
             },
             "clip_start_pts_us": ctx.start_pts_us,
             "clip_end_pts_us": ctx.end_pts_us,
@@ -521,7 +532,9 @@ def run_tracer_export_job(export_id: str) -> dict[str, Any]:
                 project = db.get(TracerProject, pid)
                 if project is None:
                     raise ValueError(f"找不到匯出目標專案: {pid}")
-                ctx, _seg, video = _load_segment_context_from_db(db, project.segment_id)
+                ctx, _seg, video = _load_segment_context_from_db(db, project.segment_id, project=project)
+                if ctx.source_video_path is None:
+                    raise ValueError(f"找不到專案 {pid} 之原始高解析影片本機路徑")
 
                 swing_pts, swing_q, _ = load_active_track_points(
                     db, project.id, TrackType.CLUB_HEAD.value, project.active_swing_revision

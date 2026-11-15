@@ -133,7 +133,7 @@ class TracerProjectDetailResponse(BaseModel):
     source_video_sha256: str
     coordinate_space_version: int = 1
     video_stream_url: str
-    original_video_stream_url: str
+    original_video_stream_url: str | None = None
     clip_start_pts_us: int
     clip_end_pts_us: int
     geometry: dict[str, Any] = Field(default_factory=dict)

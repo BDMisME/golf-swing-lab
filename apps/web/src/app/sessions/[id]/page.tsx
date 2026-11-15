@@ -137,17 +137,22 @@ export default function SessionDetailPage() {
     if (targetIds.length === 0) return;
 
     setExportMsg("正在建立 MP4 匯出任務...");
-    const exp = await apiFetch<{ id: string; status: string }>("/api/exports", {
-      method: "POST",
-      body: JSON.stringify({
-        segment_ids: targetIds,
-        layout,
-        format: "mp4",
-      }),
-    });
-    setExportMsg(
-      `已建立匯出任務 (${layout === "9:16" ? "9:16 直式社群版" : "原始比例"})，狀態：${exp.status}。可至「匯出中心」下載 MP4。`
-    );
+    try {
+      const exp = await apiFetch<{ id: string; state?: string; status?: string }>("/api/exports", {
+        method: "POST",
+        body: JSON.stringify({
+          segment_ids: targetIds,
+          layout,
+          format: "mp4",
+        }),
+      });
+      const stateLabel = exp.state || exp.status || "queued";
+      setExportMsg(
+        `已建立匯出任務 (${layout === "9:16" ? "9:16 直式社群版" : "原始比例"})，狀態：${stateLabel}。可至「匯出中心」下載 MP4。`
+      );
+    } catch (err: any) {
+      setExportMsg(`建立匯出任務失敗：${err?.message || err}`);
+    }
   };
 
   if (loading) {

@@ -95,6 +95,8 @@ describe("Golf Tracer Studio R4 — Frontend Coordinate Space & Parity Math", ()
       position_role: "manual_anchor",
       occlusion_state: "visible",
       phase: "downswing",
+      error_flags: [],
+      coordinate_space_version: 1,
       raw_observation: null,
       created_by: "user",
       revision: 1,

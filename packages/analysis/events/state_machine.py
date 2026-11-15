@@ -1,8 +1,16 @@
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
+
+
+class _RealignCandidate(TypedDict):
+    cand: int
+    score: float
+    cand_zc: bool
+    has_accel: bool
+    tie_key: tuple[float, int, float]
 
 from packages.analysis.pose.extractor import FramePoseResult
 
@@ -207,7 +215,7 @@ class SwingPhaseStateMachine:
         max_sub_y = max(sub_ys)
         y_span = max(1e-3, max_sub_y - min_sub_y)
 
-        candidates_evaluated = []
+        candidates_evaluated: list[_RealignCandidate] = []
         for c in win_cands:
             h_raw = (max_sub_y - wrist_ys[c]) / y_span
             # 幾何高度平滑飽和：頂部 15% 區間內高度平坦飽和 (滿分 2.5)，防止微米級高度差異壓制下桿發動轉折
@@ -336,39 +344,40 @@ class SwingPhaseStateMachine:
                             n=n,
                         )
                     )
-                    sub_ys = [wrist_ys[i] for i in win_cands]
-                    min_sub_y = min(sub_ys)
-                    max_sub_y = max(sub_ys)
-                    y_span = max(1e-3, max_sub_y - min_sub_y)
+                    if best_cand is not None:
+                        sub_ys = [wrist_ys[i] for i in win_cands]
+                        min_sub_y = min(sub_ys)
+                        max_sub_y = max(sub_ys)
+                        y_span = max(1e-3, max_sub_y - min_sub_y)
 
-                    stroke_height = wrist_ys[impact_idx] - wrist_ys[best_cand]
-                    full_amp = max(wrist_ys) - min(wrist_ys)
-                    cand_h_ratio = (max_sub_y - wrist_ys[best_cand]) / y_span
-                    kinematic_confirmed = best_cand_has_zc or (cand_h_ratio >= 0.85 and best_cand_has_accel)
-                    if (stroke_height >= 0.08 or stroke_height >= 0.35 * full_amp) and (kinematic_confirmed or has_audio or has_ball):
-                        top_idx = best_cand
-                        if "pre_impact_kinematic_realigned" not in t_sources:
-                            t_sources.append("pre_impact_kinematic_realigned")
+                        stroke_height = wrist_ys[impact_idx] - wrist_ys[best_cand]
+                        full_amp = max(wrist_ys) - min(wrist_ys)
+                        cand_h_ratio = (max_sub_y - wrist_ys[best_cand]) / y_span
+                        kinematic_confirmed = best_cand_has_zc or (cand_h_ratio >= 0.85 and best_cand_has_accel)
+                        if (stroke_height >= 0.08 or stroke_height >= 0.35 * full_amp) and (kinematic_confirmed or has_audio or has_ball):
+                            top_idx = best_cand
+                            if "pre_impact_kinematic_realigned" not in t_sources:
+                                t_sources.append("pre_impact_kinematic_realigned")
 
-                        addr_cands = [
-                            i for i in range(top_idx)
-                            if (times[top_idx] - 1500) <= times[i] <= (times[top_idx] - 250)
-                        ]
-                        if addr_cands:
-                            new_addr = max(addr_cands, key=lambda i: wrist_ys[i] - speed[i] * 50.0)
-                            addr_idx = new_addr
-                        else:
-                            addr_idx = max(0, top_idx - max(2, int(0.20 * n)))
+                            addr_cands = [
+                                i for i in range(top_idx)
+                                if (times[top_idx] - 1500) <= times[i] <= (times[top_idx] - 250)
+                            ]
+                            if addr_cands:
+                                new_addr = max(addr_cands, key=lambda i: wrist_ys[i] - speed[i] * 50.0)
+                                addr_idx = new_addr
+                            else:
+                                addr_idx = max(0, top_idx - max(2, int(0.20 * n)))
 
-                        amp = wrist_ys[addr_idx] - wrist_ys[top_idx]
-                        takeaway_target_y = wrist_ys[addr_idx] - 0.22 * max(0.02, amp)
-                        new_take = addr_idx + 1
-                        for k in range(addr_idx + 1, top_idx):
-                            if wrist_ys[k] <= takeaway_target_y:
-                                new_take = k
-                                break
-                        takeaway_idx = min(top_idx, new_take)
-                        has_anomaly = False
+                            amp = wrist_ys[addr_idx] - wrist_ys[top_idx]
+                            takeaway_target_y = wrist_ys[addr_idx] - 0.22 * max(0.02, amp)
+                            new_take = addr_idx + 1
+                            for k in range(addr_idx + 1, top_idx):
+                                if wrist_ys[k] <= takeaway_target_y:
+                                    new_take = k
+                                    break
+                            takeaway_idx = min(top_idx, new_take)
+                            has_anomaly = False
             else:
                 post_cands = [
                     i for i in range(top_idx + 1, n)
@@ -434,7 +443,6 @@ class SwingPhaseStateMachine:
         if n < 5:
             return []
 
-        y_40 = float(np.percentile(wrist_ys, 40))
         spd_40 = float(np.percentile(speed, 40)) if len(speed) > 0 else 0.0005
         max_speed = float(np.max(speed)) if len(speed) > 0 else 1.0
 

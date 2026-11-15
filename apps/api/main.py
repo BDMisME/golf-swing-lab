@@ -40,6 +40,8 @@ from apps.api.models import (
     SwingMetric,
     SwingScore,
     SwingSegment,
+    TracerExportJob,
+    TracerProject,
     Upload,
     UploadPart,
     User,
@@ -1018,11 +1020,78 @@ def stream_video(
     )
 
 
+def _authorize_storage_key(db: Session, current_user: User, key: str) -> None:
+    clean_key = key.strip("/")
+    if not clean_key or "\x00" in clean_key or ".." in Path(clean_key).parts:
+        raise APIError(400, "INVALID_STORAGE_KEY", "無效的儲存物件鍵值")
+
+    parts = clean_key.split("/")
+    prefix = parts[0]
+
+    if prefix == "references":
+        return
+
+    if prefix in {"raw", "proxies", "thumbnails", "videos"} and len(parts) >= 2:
+        verify_owner(db, current_user, parts[1], "storage_object", clean_key)
+        return
+
+    if prefix == "exports":
+        if len(parts) >= 3 and parts[1] == "tracer":
+            verify_owner(db, current_user, parts[2], "tracer_export", clean_key)
+            return
+        if len(parts) >= 2:
+            verify_owner(db, current_user, parts[1], "export", clean_key)
+            return
+
+    if prefix == "tracer" and len(parts) >= 3 and parts[1] == "tracks":
+        proj = db.get(TracerProject, parts[2])
+        if proj is not None:
+            verify_owner(db, current_user, proj.owner_id, "tracer_project", proj.id)
+            return
+
+    vid = db.scalar(
+        select(Video).where(
+            (Video.storage_key == key)
+            | (Video.proxy_storage_key == key)
+            | (Video.thumbnail_storage_key == key)
+            | (Video.storage_key == clean_key)
+            | (Video.proxy_storage_key == clean_key)
+            | (Video.thumbnail_storage_key == clean_key)
+        )
+    )
+    if vid is not None:
+        verify_owner(db, current_user, vid.owner_id, "video", vid.id)
+        return
+
+    exp = db.scalar(
+        select(ExportJob).where((ExportJob.storage_key == key) | (ExportJob.storage_key == clean_key))
+    )
+    if exp is not None:
+        verify_owner(db, current_user, exp.owner_id, "export", exp.id)
+        return
+
+    texp = db.scalar(
+        select(TracerExportJob).where(
+            (TracerExportJob.mp4_storage_key == key)
+            | (TracerExportJob.sidecar_storage_key == key)
+            | (TracerExportJob.mp4_storage_key == clean_key)
+            | (TracerExportJob.sidecar_storage_key == clean_key)
+        )
+    )
+    if texp is not None:
+        verify_owner(db, current_user, texp.owner_id, "tracer_export", texp.id)
+        return
+
+    raise APIError(403, "RESOURCE_FORBIDDEN", "您沒有權限存取此儲存物件")
+
+
 @app.get("/api/storage/file")
 def get_storage_file(
     key: str = Query(...),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> Response:
+    _authorize_storage_key(db, current_user, key)
     storage = get_storage_service()
     try:
         head = storage.head_object(key)

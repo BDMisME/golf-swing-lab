@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { API_BASE_URL, apiFetch, getAuthToken } from "@/lib/api";
+import { apiFetch, getAuthToken } from "@/lib/api";
+import { buildAuthenticatedMediaUrl } from "@/lib/tracer/transforms";
 
 export default function ExportsPage() {
   const router = useRouter();
@@ -32,7 +33,7 @@ export default function ExportsPage() {
 
   useEffect(() => {
     const hasPending = exportsList.some((e) =>
-      ["queued", "running"].includes(e.status)
+      ["queued", "running"].includes(e.state || e.status || "")
     );
     if (!hasPending) return;
     const timer = setInterval(() => {
@@ -96,13 +97,17 @@ export default function ExportsPage() {
                   <div>
                     {st === "completed" ? (
                       <a
-                        href={`${API_BASE_URL}/api/exports/${exp.id}/download`}
+                        href={buildAuthenticatedMediaUrl(`/api/exports/${exp.id}/download`)}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-block rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
                       >
                         下載 MP4 短片
                       </a>
+                    ) : st === "failed" ? (
+                      <span className="text-xs font-semibold text-red-400">
+                        匯出失敗
+                      </span>
                     ) : (
                       <span className="text-xs text-amber-400">
                         FFmpeg 合成處理中...

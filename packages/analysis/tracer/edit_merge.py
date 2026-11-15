@@ -329,8 +329,13 @@ def apply_manual_edits_copy_on_write(
                 else:
                     artistic_updated.append(p)
             updated_points = artistic_updated
-        elif anchor_cfg.landing_xy_norm or anchor_cfg.apex_xy_norm:
-            eff_target_xy = anchor_cfg.landing_xy_norm or anchor_cfg.apex_xy_norm
+        elif anchor_cfg.landing_xy_norm is not None or anchor_cfg.apex_xy_norm is not None:
+            eff_target_xy = (
+                anchor_cfg.landing_xy_norm
+                if anchor_cfg.landing_xy_norm is not None
+                else anchor_cfg.apex_xy_norm
+            )
+            assert eff_target_xy is not None
             last_obs_pts = updated_points[-1].source_pts_us
             last_obs_fidx = updated_points[-1].source_frame_index
             target_end_pts = anchor_cfg.landing_pts_us or (last_obs_pts + 600_000)

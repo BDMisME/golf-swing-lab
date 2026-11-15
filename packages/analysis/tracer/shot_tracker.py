@@ -418,7 +418,7 @@ class ShotTracerEngine:
 
         # 尋找具備時間相鄰性 (0 < dt_ms <= 68ms) 且向上升空連貫的最佳飛行鏈
         best_chain: list[tuple[int, int, BallDetectionCandidate]] = []
-        for idx, (pts1, fidx1, c1, dx1, dy1) in enumerate(airborne_Observations):
+        for idx, (pts1, fidx1, c1, _dx1, _dy1) in enumerate(airborne_Observations):
             chain: list[tuple[int, int, BallDetectionCandidate]] = [(pts1, fidx1, c1)]
             last_pts, last_c = pts1, c1
             last_vx: float | None = None

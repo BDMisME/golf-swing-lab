@@ -531,8 +531,9 @@ def evaluate_detection_and_events(
                 gt_times[ev] = gt_t
 
                 # 影格差異計算
+                diff_f: float
                 if gt_f is not None and pred_f is not None:
-                    diff_f = abs(pred_f - gt_f)
+                    diff_f = float(abs(pred_f - gt_f))
                 else:
                     diff_f = abs_diff_ms / (1000.0 / fps) if fps > 0 else 0.0
 
@@ -598,7 +599,7 @@ def evaluate_detection_and_events(
 
         n_total = len(all_diffs)
         n_verified = len(verified_diffs)
-        cov = n_verified / max(1, n_total) if n_total > 0 else 0.0
+        cov_rate: float = n_verified / max(1, n_total) if n_total > 0 else 0.0
         total_verified_all += n_verified
         total_candidates_all += n_total
 
@@ -611,7 +612,7 @@ def evaluate_detection_and_events(
             f_med = None
         elif n_verified < n_total:
             status_str = "PROVISIONAL"
-            note_str = f"部分樣本人工確認 ({n_verified}/{n_total}，覆蓋率 {round(cov*100, 1)}%)，僅供暫行評估。"
+            note_str = f"部分樣本人工確認 ({n_verified}/{n_total}，覆蓋率 {round(cov_rate*100, 1)}%)，僅供暫行評估。"
             mae = float(statistics.mean(verified_diffs))
             med = float(statistics.median(verified_diffs))
             max_err = float(max(verified_diffs))
@@ -633,7 +634,7 @@ def evaluate_detection_and_events(
             frame_error_median=f_med,
             total_candidates=n_total,
             human_verified_count=n_verified,
-            coverage_rate=cov,
+            coverage_rate=cov_rate,
             status=status_str,
             note=note_str,
         )

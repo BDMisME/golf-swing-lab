@@ -3,10 +3,18 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import cv2
 import numpy as np
+
+
+class _TopCandidate(TypedDict):
+    idx: int
+    score: float
+    cand_zc: bool
+    breakaway: bool
+    tie_key: tuple[float, int, float]
 
 from packages.analysis.events.state_machine import (
     DetectedEvent,
@@ -622,7 +630,7 @@ class CoarseToFineDetector:
                 if fr.time_ms in event_times or idx_f % 2 == 0:
                     keyframe_dict[fr.time_ms] = fr.to_dict()
 
-            for ef_name, ef_fr in finalized_event_frames.items():
+            for _ef_name, ef_fr in finalized_event_frames.items():
                 keyframe_dict[ef_fr.time_ms] = ef_fr.to_dict()
 
             keyframes = [keyframe_dict[t] for t in sorted(keyframe_dict.keys())]
@@ -915,7 +923,7 @@ class CoarseToFineDetector:
             if not high_indices:
                 high_indices = list(range(len(wrist_ys)))
 
-            scored_top_cands = []
+            scored_top_cands: list[_TopCandidate] = []
             for i in high_indices:
                 h_raw = (max_y - wrist_ys[i]) / max(1e-4, wrist_span)
                 # 幾何高度平滑飽和：頂部 15% 區間內高度平坦飽和 (滿分 2.5)

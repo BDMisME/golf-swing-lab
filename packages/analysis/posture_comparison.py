@@ -448,7 +448,7 @@ def _find_ref_landmarks_for_phase(
     if isinstance(lms_dict, dict) and lms_dict:
         best_k = None
         best_diff = float("inf")
-        for k_str, val in lms_dict.items():
+        for k_str, _val in lms_dict.items():
             try:
                 t = int(k_str)
             except (ValueError, TypeError):
@@ -597,7 +597,7 @@ def _build_priority_fix(
             "execution": "膝蓋微曲保持彈性，感受髖部向後推動讓桿身順大腿下滑至膝蓋上方，上半身自然前傾約 35°~40°。",
             "checkpoint": "以 0.25× 慢動作停格檢視準備姿勢，背部維持平直延伸，非彎腰弓背或過度站直。",
         }
-        retest_metric_target = f"下次練習 5 球，目標：站姿軀幹前傾角調整至 35.0°~42.0° 參考區間。"
+        retest_metric_target = "下次練習 5 球，目標：站姿軀幹前傾角調整至 35.0°~42.0° 參考區間。"
 
     elif top_diff.id == "top_spine_retention":
         priority_fix_summary = (
@@ -610,7 +610,7 @@ def _build_priority_fix(
             "execution": "上桿時感受右臀輕貼，維持骨盆深度與軀幹前傾角度，避免頂點提早起立。",
             "checkpoint": "錄影對照 0.25× 慢動作，頂點瞬間胸口依然朝向球位。",
         }
-        retest_metric_target = f"下次練習 5 球，目標：頂點前傾維持變化量控制在 ≤3.5° 內。"
+        retest_metric_target = "下次練習 5 球，目標：頂點前傾維持變化量控制在 ≤3.5° 內。"
 
     elif top_diff.id == "top_head_displacement":
         priority_fix_summary = (
@@ -623,7 +623,7 @@ def _build_priority_fix(
             "execution": "揮桿全程視線專注於該標記，上桿至頂點維持頭部空間定位。",
             "checkpoint": "以 0.25× 慢動作檢視，上桿頂點頭部高度與站姿保持一致，無下沉或拔起。",
         }
-        retest_metric_target = f"下次練習 5 球，目標：頂點頭部位移比控制在 ≤8.0% 身長內。"
+        retest_metric_target = "下次練習 5 球，目標：頂點頭部位移比控制在 ≤8.0% 身長內。"
 
     elif top_diff.id == "impact_spine_delta":
         priority_fix_summary = (
@@ -636,7 +636,7 @@ def _build_priority_fix(
             "execution": "啟動下桿轉身至擊球瞬間，確保桿身持續指向球位前方地面，感受前傾維持。",
             "checkpoint": "對照 0.25× 慢動作，擊球瞬間脊椎角度與站姿相比變化不超過 3.5°。",
         }
-        retest_metric_target = f"下次練習 5 球，目標：擊球前傾角度變化控制在 ≤3.5° 內。"
+        retest_metric_target = "下次練習 5 球，目標：擊球前傾角度變化控制在 ≤3.5° 內。"
 
     elif top_diff.id == "swing_tempo_ratio":
         if delta_val > 0:
@@ -977,7 +977,7 @@ def compute_quantitative_posture_comparison(
             status = "insufficient_evidence"
             relative_status = "insufficient_evidence"
             eval_text = "缺少影片解析度或長寬比資訊，無法進行等比例影像座標校正，不推算 2D 差異。"
-        elif not is_comparable:
+        elif not is_comparable or u_val is None or r_val is None:
             status = "insufficient_evidence"
             relative_status = "insufficient_evidence"
             missing_who = []

@@ -7,9 +7,6 @@ Golf Tracer Studio R4 — PTS-Aware Trajectory Interpolation & Ballistic Curve H
 2. 明確標示為 `artistic_only` 之二次拋物線延伸輔助（僅當使用者開啟 `ARTISTIC_EXTENSION` 或設定落點錨點時啟用）。
 """
 
-import math
-from typing import Any
-
 import numpy as np
 
 from packages.analysis.tracer.contracts import (

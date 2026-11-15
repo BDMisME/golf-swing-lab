@@ -12,7 +12,7 @@ import hashlib
 import logging
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -215,11 +215,9 @@ class ShotBallDetector:
         py = float(prev_xy_norm[1]) * h
         p0 = np.array([[[px, py]]], dtype=np.float32)
 
-        lk_params: dict[str, Any] = {
-            "winSize": (25, 25),
-            "maxLevel": 3,
-            "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03),
-        }
+        lk_win = (25, 25)
+        lk_max_level = 3
+        lk_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03)
 
         if expected_v_norm is not None:
             init_x = px + expected_v_norm[0] * w
@@ -230,17 +228,35 @@ class ShotBallDetector:
                 curr_gray,
                 p0,
                 p1_init,
+                winSize=lk_win,
+                maxLevel=lk_max_level,
+                criteria=lk_criteria,
                 flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
-                **lk_params,
             )
         else:
-            p1, st1, _ = cv2.calcOpticalFlowPyrLK(prev_gray, curr_gray, p0, None, **lk_params)
+            p1, st1, _ = cv2.calcOpticalFlowPyrLK(
+                prev_gray,
+                curr_gray,
+                p0,
+                cast(Any, None),
+                winSize=lk_win,
+                maxLevel=lk_max_level,
+                criteria=lk_criteria,
+            )
 
         if p1 is None or st1 is None or int(st1[0, 0]) != 1:
             return None
 
         # 反向光流驗證 (Forward-Backward consistency check)
-        p0_back, st2, _ = cv2.calcOpticalFlowPyrLK(curr_gray, prev_gray, p1, None, **lk_params)
+        p0_back, st2, _ = cv2.calcOpticalFlowPyrLK(
+            curr_gray,
+            prev_gray,
+            p1,
+            cast(Any, None),
+            winSize=lk_win,
+            maxLevel=lk_max_level,
+            criteria=lk_criteria,
+        )
         if p0_back is None or st2 is None or int(st2[0, 0]) != 1:
             return None
 

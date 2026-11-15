@@ -1,6 +1,32 @@
 # IMPLEMENTATION_STATE.md — 專案實作狀態與中斷恢復紀錄
 
-## 最新里程碑狀態（Round 29: Golf Swing Lab R4 — PR #4 第三輪獨立審查暨 Beta 發行前最後驗收）
+## 最新里程碑狀態（Round 30: 全專案深度重審、靜態檢查與安全修復、暨 ChatGPT Sol 6.1 交接規範產出）
+
+- **日期**：2026-11-15
+- **目前分支**：`feat/r4-golf-tracer-studio`（保持不併入 `main`）
+- **本輪核心目的**：對 Golf Swing Lab 進行全面審查（安全性、Worker 執行時期錯誤、前後端型別與契約一致性、靜態檢查、`ruff`/`mypy` 與測試），修復所有目前可修復問題，並產出供 ChatGPT **Sol 6.1** 接手深度審查與規劃改版的完整技術說明書與 Prompt。
+- **本輪已修復與完成項目**：
+  1. **儲存層與檔案端點安全強化（Path Traversal + IDOR 防護）**：
+     - [packages/storage/s3_client.py](file:///Users/mathew/Desktop/Golf_Swing_Lab/packages/storage/s3_client.py)：強化 `LocalStorageService._resolve`，阻擋空字串、`\x00`、`..` 路徑片段，並於 `.resolve()` 後檢查 `is_relative_to(base_resolved)`，徹底防止 symlink 與路徑穿越逸出。
+     - [apps/api/main.py](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/api/main.py)：於 `get_storage_file`（`GET /api/storage/file`）注入 `db: Session = Depends(get_db)` 與 `_authorize_storage_key(db, current_user, key)`，跨 `raw/`、`proxies/`、`thumbnails/`、`videos/`、`exports/`、`exports/tracer/`、`tracer/tracks/` 與資料庫 `Video`/`ExportJob`/`TracerExportJob` fallback 驗證 `verify_owner` 並寫入 `AuditEvent`，僅允許已驗證使用者讀取公開 `references/`（拒絕未知/穿越路徑 403/400）。
+     - 新增回歸測試 [tests/test_storage_security_guards.py](file:///Users/mathew/Desktop/Golf_Swing_Lab/tests/test_storage_security_guards.py)（覆蓋路徑穿越/symlink 拒絕及 401/403/400/200 隔離檢查）。
+  2. **Worker 與 Schema 執行時期錯誤修復**：
+     - [apps/worker/tracer_tasks.py](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/worker/tracer_tasks.py)：移除對不存在欄位 `video.raw_info_json` 的讀取，改為查詢 `PracticeSession` 取得 `camera_angle` / `handedness`；新增 `_ModelSpec` `TypedDict`；補齊 `ctx.timeline` 與 `ctx.source_video_path` `None` 防護；修復 `run_tracer_export_job` 傳入 `project=project` 至 `_load_segment_context_from_db`。
+     - [apps/api/schemas_tracer.py](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/api/schemas_tracer.py) 與 [apps/web/src/lib/tracer/types.ts](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/web/src/lib/tracer/types.ts)：同步將 `original_video_stream_url` 修正為可為空型別（`str | None = None` / `string | null`）。
+  3. **前端錯誤處理、驗證下載與測試修復**：
+     - [apps/web/src/app/exports/page.tsx](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/web/src/app/exports/page.tsx)：輪詢條件修正為 `e.state || e.status || ""`，補齊 `failed` 狀態顯示，並改用 `buildAuthenticatedMediaUrl(\`/api/exports/${exp.id}/download\`)` 進行驗證下載。
+     - [apps/web/src/app/sessions/[id]/page.tsx](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/web/src/app/sessions/[id]/page.tsx)：修正 `handleExportHighlight` 讀取 `exp.state || exp.status || "queued"` 並補上 `try/catch` 錯誤提示。
+     - [apps/web/src/app/settings/page.tsx](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/web/src/app/settings/page.tsx)：新增 `errorMsg` 狀態、`catch` 錯誤捕捉與 `role="alert"` 錯誤橫幅。
+     - [apps/web/src/lib/__tests__/tracer_studio.test.ts](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/web/src/lib/__tests__/tracer_studio.test.ts)：補齊 `makePt` 測試 helper 的 `error_flags` 與 `coordinate_space_version` 欄位。
+  4. **全專案靜態型別與 Lint 清零**：
+     - 修復 [packages/analysis/](file:///Users/mathew/Desktop/Golf_Swing_Lab/packages/analysis)（含 `posture_comparison.py`、`detection/scanner.py`、`events/state_machine.py`、`evaluation/golden_eval.py`、`evaluation/golden_registry.py`、`tracer/*.py`）與 [apps/api/routers/](file:///Users/mathew/Desktop/Golf_Swing_Lab/apps/api/routers)（`audit.py`、`reference_swings.py`）的型別與 lint 缺失：`mypy` 由 46 個錯誤降至 **0 errors**（63 檔案），`ruff` 由 27 個錯誤降至 **0 errors**。
+  5. **ChatGPT Sol 6.1 交接技術說明書**：
+     - 產出 [docs/SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md](file:///Users/mathew/Desktop/Golf_Swing_Lab/docs/SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md)，詳列產品定位、誠信規範紅線、R0–R4 功能盤點、架構與 DB 資料表、Round 30 修復清單、待解決技術債與可直接貼給 Sol 6.1 的審查/改版 Prompt。
+- **驗證狀態與誠信揭露**：
+  - `mypy`、`ruff`、`eslint`/`tsc --noEmit`、Vitest (8/8)、Next.js production build (10/10 routes)、以及 14 個離線 unit/CV/tracer/scoring/security pytest 模組皆為 **`PASS`**。
+  - 全域 pytest 中有 25 個需要連線本機 PostgreSQL (`localhost:25432`) 與已佈種參考揮桿的整合測試，因目前環境未啟動 Docker Compose DB 而出現 `Connection refused`；另外 Gate 2（揮桿自動偵測）與 Gate 3（球路自動追蹤）仍維持 **`BLOCKED / NOT_VALIDATED`**（需真實外部 iPhone 10–30 分鐘盲測黃金資料集驗證）。
+
+## 前期里程碑狀態（Round 29: Golf Swing Lab R4 — PR #4 第三輪獨立審查暨 Beta 發行前最後驗收）
 1. **P0-A 獨立測試版 Mac App Bundle 實機運行驗收 (`Gate 7: PASS`)**：
    - 新增 `scripts/verify_r4_mac_bundle.py`，透過 Mach-O 二進位檔實機啟動 `/tmp/Golf Swing Lab R4 Test.app/Contents/MacOS/GolfSwingLab`（啟動 PID 74137）。
    - 捕捉系統特徵：Bundle ID `com.golfswinglab.desktop.r4test`、版本 `1.4.0-r4test`，屬性誠實記錄為 `repo-dependent developer Mac app`，不宣稱為 standalone。

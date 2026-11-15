@@ -5,6 +5,7 @@ Golf Tracer Studio R4 — Camera Motion & Background Shake Estimator (`camera_mo
 """
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -69,7 +70,7 @@ class CameraMotionTracker:
                 self._prev_gray,
                 gray,
                 pts0,
-                None,
+                cast(Any, None),
                 winSize=(15, 15),
                 maxLevel=2,
             )

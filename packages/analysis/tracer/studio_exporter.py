@@ -157,10 +157,10 @@ def export_single_tracer_clip(
     frame_iter = iter(reader.iter_frames(start_pts_us=reader_start_us, end_pts_us=reader_end_us))
     try:
         first_frame = next(frame_iter)
-    except StopIteration:
+    except StopIteration as err:
         raise RuntimeError(
             f"無法從原片解碼區間 [{spec.start_pts_us}, {spec.end_pts_us}] us 之任何影格: {spec.source_video_path}"
-        )
+        ) from err
 
     from collections import deque
     frame_buffer: deque[DecodedUprightFrame] = deque([first_frame])

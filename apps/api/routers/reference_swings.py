@@ -5,12 +5,9 @@ apps/api/routers/reference_swings.py — 完整球桿專業示範揮桿資料庫
 import hashlib
 import json
 import logging
-import math
-import os
-import shutil
 import uuid
 import tempfile
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +25,10 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, desc, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from apps.api.auth import get_current_user
-from apps.api.config import get_settings
 from apps.api.db import get_db
 from apps.api.models import ReferenceSwing, User, utcnow
 from packages.analysis.detection.scanner import CoarseToFineDetector
@@ -531,7 +527,7 @@ def import_local_reference_swing(
     if not _is_path_allowed(file_path):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"安全限制：檔案路徑不在允許的白名單目錄內。允許目錄包含 assets/, storage_data/, ~/.golfswinglab/",
+            detail="安全限制：檔案路徑不在允許的白名單目錄內。允許目錄包含 assets/, storage_data/, ~/.golfswinglab/",
         )
 
     ext = file_path.suffix.lower()
@@ -580,7 +576,7 @@ def import_local_reference_swing(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"無法使用 ffprobe 解析影片真實元數據: {exc}",
-        )
+        ) from exc
 
     # 存入 Storage (串流方式，避免 OOM)
     storage = get_storage_service()
@@ -791,7 +787,7 @@ async def upload_reference_swing(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"無法使用 ffprobe 解析上傳影片元數據: {exc}",
-        )
+        ) from exc
 
     storage = get_storage_service()
     ref_id = str(uuid.uuid4())

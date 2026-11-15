@@ -8,7 +8,6 @@ Golf Tracer Studio R4 — Flight FX & Render Recipe Schema (`fx_schema.py`).
 """
 
 from enum import StrEnum
-from typing import Any
 
 from pydantic import BaseModel, Field
 

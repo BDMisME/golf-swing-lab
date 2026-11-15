@@ -74,7 +74,13 @@ class LocalStorageService:
 
     def _resolve(self, storage_key: str) -> Path:
         safe_key = storage_key.strip("/")
-        return self.base_dir / safe_key
+        if not safe_key or "\x00" in safe_key or ".." in Path(safe_key).parts:
+            raise ValueError(f"不合法的儲存物件鍵值: {storage_key}")
+        base_resolved = self.base_dir.resolve()
+        candidate = (base_resolved / safe_key).resolve()
+        if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
+            raise ValueError(f"禁止存取儲存根目錄以外之路徑: {storage_key}")
+        return candidate
 
     def ensure_bucket(self) -> bool:
         self.base_dir.mkdir(parents=True, exist_ok=True)
