@@ -4,6 +4,14 @@
 > - `[x]` 已完成並通過實測驗證 (`PASS`)
 > - `[!]` 外部條件阻擋 (`EXTERNAL_BLOCKER`) 或需外部獨立盲測真值驗證 (`NOT_VALIDATED`)
 
+## vNext / R5 改版計畫（2026-11-15）
+
+- 已完成 [深度審查與 Roadmap 初稿](docs/VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md)，審查基準為 `d7d7ccc`。
+- [ ] **P0** 先修媒體、示範庫、Golden Set 與生產設定。補工作保全、固定匯出版本、持久派工、分層測試及合約 CI。
+- [ ] **P1** 漸進拆六個巨型模組，統一影片時鐘與座標，整合場次、比較和短片製作。
+- [ ] **P2** 做三幀人工輔助、原片高速驗證及雙人標註盲測。
+- [!] **Gate 2／3** 自動追蹤維持 `BLOCKED / NOT_VALIDATED`。分別待合適權重或替代方案，以及可驗證的高速原片和雙人標註。
+
 ## Round 30: 全專案深度重審、靜態檢查與安全修復、暨 ChatGPT Sol 6.1 交接規範 (2026-11-15)
 - [x] **安全強化（Storage 穿越與 IDOR）**：修補 `LocalStorageService._resolve` symlink/路徑穿越防護與 `/api/storage/file` 跨物件 `verify_owner` 權限隔離，並補齊 `tests/test_storage_security_guards.py`
 - [x] **Worker 與契約修復**：修復 `apps/worker/tracer_tasks.py`（`PracticeSession` 查詢、`_ModelSpec`、`ctx.timeline` 防護、`project=project` 傳遞）及前後端 `original_video_stream_url` nullable 契約對齊

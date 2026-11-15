@@ -1,5 +1,10 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## vNext / R5 審查基準（2026-11-15）
+
+- 靜態核對 `d7d7ccc` 的原始碼、資料表、已簽入的 OpenAPI、CI 及 [Round 30 接手說明書](SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md)。
+- 本次僅交付審查與計畫。單元、SQLite、Docker E2E、實機與盲測的 [新門檻](VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md) 尚未執行。下列 Round 29／30 數字仍屬原有歷史證據，自動 Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。
+
 > 本報告記錄 R0–R12 每輪測試實際執行結果與瀏覽器實測證據。所有紀錄皆來自真實執行之命令與輸出，絕不虛構。
 
 ## 1. 測試環境資訊

@@ -1,5 +1,11 @@
 # IMPLEMENTATION_STATE.md — 專案實作狀態與中斷恢復紀錄
 
+## vNext / R5 深度審查與改版計畫（2026-11-15）
+
+- 靜態審查基準為 `d7d7ccc`。已記錄媒體憑證、示範與 Golden Set 權限、重掃保全、匯出輸入固定及 API 合約落差。
+- [改版計畫](docs/VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md) 包含資料表責任、手機工作流、六個巨型模組拆解與 P0／P1／P2 驗收矩陣。續作從 P0.1 的雙帳號授權及生產部署設定開始。
+- 本次交付範圍為文件。vNext 實作與測試待執行，R4 歷史手動 Beta 證據可追溯至 Round 29。自動 Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。
+
 ## 最新里程碑狀態（Round 30: 全專案深度重審、靜態檢查與安全修復、暨 ChatGPT Sol 6.1 交接規範產出）
 
 - **日期**：2026-11-15
