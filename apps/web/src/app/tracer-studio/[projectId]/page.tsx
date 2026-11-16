@@ -702,6 +702,7 @@ export default function TracerStudioProjectPage() {
           <div className="lg:col-span-7 space-y-3">
             <TracerCanvasEditor
               videoUrl={streamUrl}
+              frameTimeline={timeline}
               fallbackVideoUrl={fallbackProxyUrl}
               onVideoSourceFallback={() => {
                 if (videoSourceMode === "ORIGINAL") {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stepFrameTime, type SwingFrameTimeline } from "../media-clock";
+import { seekTimeInsideFrame, stepFrameTime, type SwingFrameTimeline } from "../media-clock";
 
 const timeline: SwingFrameTimeline = {
   source: "original", clock: "observed_pts", stream_url: "/media",
@@ -17,6 +17,14 @@ describe("原片影格步進", () => {
 
   it("資料不足時停用逐幀步進", () => {
     expect(stepFrameTime({ ...timeline, clock: "unavailable" }, 0, 1)).toBeNull();
+  });
+
+  it("定位到目標影格內並維持原始 PTS", () => {
+    expect(seekTimeInsideFrame(timeline, 0.016667)).toBeCloseTo(0.017667);
+    const short = { ...timeline, frame_pts_us: [100_000, 101_000, 101_100] };
+    expect(seekTimeInsideFrame(short, 0.001)).toBeCloseTo(0.00105);
+    expect(seekTimeInsideFrame(timeline, 0.04)).toBe(0.04);
+    expect(seekTimeInsideFrame(null, 0.016667)).toBe(0.016667);
   });
 });
 

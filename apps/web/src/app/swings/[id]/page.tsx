@@ -19,7 +19,7 @@ import { SwingComparisonPlayer } from "@/components/SwingComparisonPlayer";
  * 畫布計算 videoAspect、offsetX、offsetY，透過 toX 與 toY 進行 Letterbox 視訊真實畫面投影；
  * 支援 PGA 鉛線 (Tush Line) 姿態檢核與 bufferBefore (swing.start_ms - bufferBefore) 時間窗口邊界保護。
  */
-import { originalPtsAt, stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
+import { originalPtsAt, seekTimeInsideFrame, stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
 
 export default function SwingDetailPage() {
   const params = useParams<{ id: string }>();
@@ -260,7 +260,7 @@ export default function SwingDetailPage() {
     if (next === null) return;
     video.pause();
     requestedTime.current = next;
-    video.currentTime = next;
+    video.currentTime = Math.min(Number.isFinite(video.duration) ? video.duration : Infinity, seekTimeInsideFrame(timeline, next));
   };
 
   const jumpToEvent = (timeMs: number) => {

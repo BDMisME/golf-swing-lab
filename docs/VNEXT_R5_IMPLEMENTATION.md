@@ -29,6 +29,8 @@
 - P2 評估器按拍攝層列出正／負片、可見覆蓋、錯畫、P50／P90 像素誤差，以及人工與輔助模式的成對耗時。合成高速案例用於確認解碼及時間映射。實拍精度與省時幅度需獨立雙人標註及計時。
 - [測試報告](TEST_REPORT.md) 記錄開發與生產 Compose 本機驗證、實際 macOS WKWebView 與各項狀態。完整故障與併發次數矩陣、全旋轉與來源切換矩陣、iPhone 實機長片及五人驗收、對外 HTTPS 環境與日誌仍須驗證。原有專業比較播放器的播放控制可以繼續分批抽離。
 
+此後複驗增加了四類工作的六個實際中斷點、10 組匯出與錨點編修併發、10／30 分鐘的受控負載基線，以及 macOS WebKit 90°／270° VFR 逐幀與原片／代理切換。公開 HTTPS／APM、實機長片和雙人盲測仍待驗收。 [複驗數據](reports/vnext_r5_acceptance.json)
+
 ## 盲測輸入
 
 使用 `uv run python scripts/evaluate_vnext_tracer_blind.py truth.json predictions.json --mode assisted` 產生分層統計。真值指定 `split=holdout`，各片段列出 `id`、`target`、`capture_group`、`source_sha256`、正立畫面尺寸、雙人標註 ID 與 `annotation_status=adjudicated`。逐幀填原片 `source_pts_us`、`visibility`，可見時填 `x_norm` 與 `y_norm`。預測清單包含同一片段及來源雜湊，點位照原始 provenance。輔助流程的成對計時以 `manual_seconds`、`guided_seconds` 記錄。腳本輸出統計，驗收結果仍須按 Roadmap 樣本與門檻獨立審核。

@@ -103,3 +103,4 @@ jobs:
             gsl-minio-ci server /data
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:29882/minio/health/live
           uv run pytest -q tests/test_vnext_media_completion.py
+          INLINE_WORKER_FALLBACK=false GSL_EXPORT_RACE_E2E=1 uv run pytest -q tests/test_vnext_export_race.py

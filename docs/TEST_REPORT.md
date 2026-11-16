@@ -1,5 +1,27 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## vNext / R5 剩餘驗收複驗（2026-11-16）
+
+基準 `bba0fa3`，資料庫 head 為 `0009_proxy_frame_map`。使用 Mac15,7、macOS 26.5.1、FFmpeg 9.0.2、隔離 PostgreSQL 16／Redis 7／MinIO，及 `LLM_PROVIDER=none`。證據見 [驗收數據](reports/vnext_r5_acceptance.json)。
+
+| 關卡 | 實際結果 | 狀態 |
+| --- | --- | --- |
+| 4 類 RQ 中斷 | 實際終止 Workhorse 共 6 次，涵蓋影片代理轉碼、影片粗掃、Tracer 桿頭階段 35%、Tracer 飛球階段 70%、Tracer 匯出及一般匯出。各補派 1 次，完成後重送未新增工作結果。代理與 PTS 對照檔可讀。兩種匯出 MP4 可解碼，Tracer sidecar 可解析。Tracer 分析各保留 1 筆桿頭與球軌跡修訂，狀態仍為 `MODEL_UNAVAILABLE`／`UNAVAILABLE`。 | `PASS` |
+| 匯出與編修併發 | 10 組錨點編修和匯出建單同時送出。全部建單後由 2 個 Worker 實際渲染。10／10 可下載 MP4，10／10 sidecar 錨點吻合各自建單時的修訂。使用合成畫面。 | `PASS` |
+| 本機 HTTPS | 生產 Compose 與使用臨時憑證的本機代理協商 TLS 1.3。驗證 Secure／HttpOnly Cookie、HTTP 省略 Cookie、非同源寫入拒絕、登出後舊 Cookie 失效，以及原片與代理各 1 次 HTTP 206。33 筆本機代理日誌中查詢標記、Cookie、Bearer 和密碼原文各出現 0 次。 | `PASS` |
+| WebKit 90°／270° VFR | 每種旋轉各 10 次逐幀定位，將瀏覽器解碼像素和 FFmpeg 逐格比較。修正微秒四捨五入後共 20／20 命中指定影格，各有 118 組代理／原片對照。實際令原片讀取失敗，確認切換成可播放的唯讀代理。原片恢復並重新開啟後可再編修。 | `PASS` |
+| Tracer 像素回歸 | 11 秒實拍 HEVC 原生 WebKit 重跑 24／24 通過，最大中心線偏差 1.3448 px，並通過編修、回滾與含音訊下載。 | `PASS` |
+| 真實裝置、公開部署、盲測 | 本機未發現可用 iPhone。公開 HTTPS／APM 未取得已配置的驗收環境。現有 11 秒與 139 秒原片均約 60 fps，未取得 120／240 fps 原片或獨立雙標註。Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。 | `NOT_VALIDATED` |
+
+單 Worker 基線用 360×640、15 fps 的 H.264 測試片。前 11 秒取自實拍，其後延長最後一格以固定低動作負載。計時從啟動 Worker 至資料庫出現代理或工作完成，包含派工。RSS 為程序樹加總的取樣峰值，暫存為樣本內邏輯檔案大小。每個長度為一次跑測，完整績效分布與實拍長片仍待驗收。
+
+| 長度 | 代理建成 | 工作完成 | Worker 程序樹 RSS 峰值 | 暫存峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 10 分鐘 | 3.908 秒 | 64.577 秒 | 763.0 MiB | 38.6 MiB |
+| 30 分鐘 | 9.823 秒 | 184.719 秒 | 735.4 MiB | 111.2 MiB |
+
+重跑工具為 `scripts.verify_vnext_recovery_matrix`、`scripts.verify_vnext_webkit_media` 和 `scripts.verify_vnext_local_https`。併發以隔離 PostgreSQL／Redis／MinIO 執行 `GSL_EXPORT_RACE_E2E=1 INLINE_WORKER_FALLBACK=false pytest -q tests/test_vnext_export_race.py`，也已加入 CI 容器步驟。前端回歸含 12 項 Vitest、型別檢查及正式建置。單元與 SQLite 指定回歸 60 項通過，33 項容器限定案例跳過。Docker 服務組 158 項通過，10 次併發另於獨立 Worker 案例通過。兩個本機金鑰檔測試已隔離 CI 環境金鑰。
+
 ## vNext / R5 P0–P2 續作（2026-11-16）
 
 本輪以 `02e3bab` 為基準，migration head 為 `0009_proxy_frame_map`。測試全程設定 `LLM_PROVIDER=none` 並關閉外部 LLM。原生瀏覽器為 macOS 26.5.1 WKWebView，主機 FFmpeg 為 9.0.2。

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { seekTimeInsideFrame, type SwingFrameTimeline } from "@/lib/media-clock";
 import {
   catmullRomSubdivide,
   computeOutputLayout,
@@ -28,6 +29,7 @@ export type StudioEditToolMode =
 
 interface TracerCanvasEditorProps {
   videoUrl: string;
+  frameTimeline?: SwingFrameTimeline | null;
   playbackOriginPtsUs?: number;
    fallbackVideoUrl?: string;
   onVideoSourceFallback?: () => void;
@@ -95,6 +97,7 @@ function blendHexColors(hex1: string, hex2: string, factor: number): string {
 
 export default function TracerCanvasEditor({
   videoUrl,
+  frameTimeline = null,
   playbackOriginPtsUs = 0,
   fallbackVideoUrl,
   onVideoSourceFallback,
@@ -709,15 +712,16 @@ export default function TracerCanvasEditor({
   useEffect(() => {
     const v = videoRef.current;
     if (!v || isPlaying) return;
-    const targetSec = Math.max(0, (currentPtsUs - playbackOriginPtsUs) / 1_000_000);
-    if (Math.abs(v.currentTime - targetSec) > 0.0005) {
+    const sourceSec = Math.max(0, (currentPtsUs - playbackOriginPtsUs) / 1_000_000);
+    const targetSec = Math.min(Number.isFinite(v.duration) ? v.duration : Infinity, seekTimeInsideFrame(frameTimeline, sourceSec));
+    if (Math.abs(v.currentTime - targetSec) > 0.000001) {
       try {
         v.currentTime = targetSec;
       } catch {
         // ignore seek before metadata loaded
       }
     }
-  }, [currentPtsUs, isPlaying, playbackOriginPtsUs]);
+  }, [currentPtsUs, isPlaying, playbackOriginPtsUs, frameTimeline, videoUrl]);
 
   // 控制播放與區間循環
   useEffect(() => {
@@ -766,11 +770,12 @@ export default function TracerCanvasEditor({
   };
 
   const handleCanvasMouseDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const video = videoRef.current;
+    if (toolMode !== "inspect" && (!video || video.seeking || video.readyState < 2)) return;
     const [xNorm, yNorm] = resolveCanvasEventNorm(e);
 
     if (toolMode === "assist_anchor") {
-      const video = videoRef.current;
-      if (video && !video.seeking && video.readyState >= 2) onAssistAnchor?.(currentPtsUs, xNorm, yNorm);
+      onAssistAnchor?.(currentPtsUs, xNorm, yNorm);
       return;
     }
     if (toolMode === "set_launch") {
@@ -860,7 +865,7 @@ export default function TracerCanvasEditor({
           }}
           onSeeked={(e) => {
             const nowUs = Math.round(e.currentTarget.currentTime * 1_000_000) + playbackOriginPtsUs;
-            drawOverlay(nowUs);
+            drawOverlay(isPlaying ? nowUs : currentPtsRef.current);
           }}
         />
         <canvas

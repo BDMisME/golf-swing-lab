@@ -1,5 +1,12 @@
 # IMPLEMENTATION_STATE.md — 專案實作狀態與中斷恢復紀錄
 
+## vNext / R5 剩餘驗收複驗（2026-11-16）
+
+- 基準 `bba0fa3`。四種工作均在實際處理中終止 RQ Workhorse，驗證補派一次和完成後重送的冪等性。10 組錨點編修與匯出併發均下載 MP4 並核對建單時的 sidecar。另收錄 10／30 分鐘單 Worker 受控負載基線。
+- WebKit 發現 VFR 邊界可能顯示前一格。單球及 Studio 改在影格區間內定位，編修保留原片 PTS。已核對 90°／270° 共 20 格解碼畫面、原片失敗時的代理唯讀、原片恢復及 Tracer 24 點像素回歸。
+- 本機 TLS 1.3 已驗證 Cookie、登出、媒體與測試代理日誌。公開 HTTPS／APM、實機長片、五位球友及雙人高速盲測仍待對應環境與素材。Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。
+- 詳見 [本輪測試報告](docs/TEST_REPORT.md)。
+
 ## vNext / R5 P0–P2 續作（2026-11-16）
 
 - P0 已補運算中斷後的有限補派、帳號原片配額、上傳與匯出到期回收。隔離 PostgreSQL／Redis／MinIO 已驗證實際斷掉匯出程序、補派同一工作及刪除到期物件。生產 Compose 本機已走通 HEVC 上傳、分析、兩種匯出與下載。

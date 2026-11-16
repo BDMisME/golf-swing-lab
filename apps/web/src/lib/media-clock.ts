@@ -43,3 +43,14 @@ export function originalPtsAt(
   if (current > last && current - last > 50_000) return null;
   return timeline.source === "original" ? frames[index] : timeline.original_pts_us?.[index] ?? null;
 }
+
+export function seekTimeInsideFrame(timeline: SwingFrameTimeline | null, playbackSec: number): number {
+  if (!timeline || stepFrameTime(timeline, playbackSec, 0) !== playbackSec) return playbackSec;
+  const next = stepFrameTime(timeline, playbackSec, 1);
+  const previous = stepFrameTime(timeline, playbackSec, -1);
+  const interval = next !== null && next > playbackSec
+    ? next - playbackSec
+    : playbackSec - (previous ?? playbackSec);
+  // 整數微秒可能比容器的實際影格邊界早一點。只偏移播放定位，編修仍使用原片 PTS。
+  return playbackSec + Math.min(0.001, interval / 2);
+}
