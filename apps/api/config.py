@@ -3,7 +3,7 @@ import secrets
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 KNOWN_LEAKED_SECRETS: set[str] = {
@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     rq_job_timeout_sec: int = 3600
     pose_backend: str = "yolov8x-pose"
     analysis_model_version: str = "pose-v1"
-    scoring_version: str = "score-v2.1"
+    scoring_version: str = "score-v2.2"
     data_retention_days: int = 30
 
     llm_provider: str = "none"
@@ -147,6 +147,12 @@ class Settings(BaseSettings):
         ),
         description="是否啟用 R4 Golf Tracer Studio 子系統 (預設啟用，設為 false 時安全停用 R4 路由且完全不影響 R3)",
     )
+
+    @field_validator("scoring_version")
+    @classmethod
+    def current_scoring_version(cls, value: str) -> str:
+        # 舊環境設定不能讓新版公式以舊版號寫入。歷史資料保持原有版本。
+        return "score-v2.2" if value in {"score-v1", "score-v2", "score-v2.1"} else value
 
     @property
     def cors_origins(self) -> list[str]:

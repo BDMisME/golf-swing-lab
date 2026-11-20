@@ -890,7 +890,7 @@ export default function SessionDetailPage() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-base font-bold text-white">
-                練習場次動作診斷與訓練處方
+                本次復盤與下一組練習
               </h2>
               <p className="text-xs text-emerald-400">
                 {report.coach_report.notice}
@@ -930,7 +930,7 @@ export default function SessionDetailPage() {
 
             <div className="space-y-2">
               <h3 className="text-xs font-bold text-gray-300">
-                優先修正項目與練習法 (Priority Fixes)
+                下一組先練一件事
               </h3>
               {(report.coach_report.priority_fixes || []).map(
                 (fix: any, i: number) => (
@@ -945,10 +945,10 @@ export default function SessionDetailPage() {
                       動作提示：{fix.action_cue}
                     </div>
                     <div className="mt-1 text-gray-400">
-                      訓練處方：{fix.drill_steps}
+                      練習方式：{fix.drill_steps}
                     </div>
                     <div className="mt-1 text-[11px] text-emerald-400">
-                      目標範圍：{fix.target_metric}
+                      重測方式：{fix.target_metric}
                     </div>
                   </div>
                 )

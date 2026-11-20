@@ -214,6 +214,8 @@ class YoloPoseExtractor:
 
         return (
             FramePoseResult(
+                image_width=frame_bgr.shape[1],
+                image_height=frame_bgr.shape[0],
                 time_ms=time_ms,
                 frame_idx=frame_idx,
                 landmarks=landmarks,

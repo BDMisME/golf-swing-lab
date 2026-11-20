@@ -32,7 +32,7 @@ jobs:
       - run: |
           uv run ruff check --select F,B,E7,E9 --ignore B008 apps packages tests/test_vnext_access.py tests/test_vnext_assisted_tracking.py
           uv run mypy apps packages
-          uv run pytest -q tests/test_vnext*.py tests/test_storage_security_guards.py tests/test_offline_llm_guard.py tests/test_r3_verifiable_scoring.py tests/test_r4_dtl_algorithms.py tests/test_r5_personalized_coach.py tests/test_tracer_engines.py tests/test_tracer_contracts_and_math.py
+          uv run pytest -q tests/test_vnext*.py tests/test_coach_evidence_quality.py tests/test_storage_security_guards.py tests/test_offline_llm_guard.py tests/test_r3_verifiable_scoring.py tests/test_r4_dtl_algorithms.py tests/test_r5_personalized_coach.py tests/test_tracer_engines.py tests/test_tracer_contracts_and_math.py
       - name: 驗證 API 契約與前端型別
         run: |
           uv run python -m packages.contracts.export_openapi

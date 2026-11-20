@@ -207,8 +207,8 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                             pass
                     db.commit()
 
-                # 使用正規化旋轉與關鍵幀之 Proxy 或原片執行 Coarse-to-Fine 偵測
-                analysis_target = local_proxy if local_proxy.exists() else local_raw
+                # 局部精修必須保留原片的可見影格。30 fps 代理僅用於播放。
+                analysis_target = local_raw
                 detector = CoarseToFineDetector(model_version=settings.analysis_model_version)
 
                 def _progress_hook(stage: str, pct: int, msg: str) -> None:
@@ -224,10 +224,10 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                 if job.status != "running" or job.attempt_count != attempt:
                     return {"status": "cancelled", "job_id": job_id}
 
-                video.quality_flags_json = quality_summary
+                video.quality_flags_json = {**quality_summary, "analysis_media_source": "original"}
                 video.ingest_status = "ready"
 
-                if not _append_job_log(db, job, "scoring", 85, "正在計算可解釋動作評分 (score-v1) 與寫入資料庫", attempt=attempt):
+                if not _append_job_log(db, job, "scoring", 85, f"正在計算可解釋動作評分 ({settings.scoring_version}) 與寫入資料庫", attempt=attempt):
                     return {"status": "cancelled", "job_id": job_id}
 
                 db.refresh(job, with_for_update=True)

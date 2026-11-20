@@ -1,4 +1,5 @@
 import json
+import hashlib
 import time
 from pathlib import Path
 
@@ -15,7 +16,10 @@ from packages.analysis.coach import (
     RuleBasedCoachProvider,
 )
 from packages.analysis.probe import probe_video_file
+from packages.analysis.detection.scanner import CoarseToFineDetector
 from tests.fixtures.video_factory import create_synthetic_dtl_video
+
+pytestmark = pytest.mark.usefixtures("synthetic_pose_rig")
 
 client = TestClient(app)
 
@@ -27,7 +31,9 @@ def _auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
-def test_full_pipeline_report_manual_calibration_and_mp4_exports(tmp_path: Path) -> None:
+def test_full_pipeline_report_manual_calibration_and_mp4_exports(tmp_path: Path, monkeypatch) -> None:
+    # 本例直接呼叫 Worker；避免同一工作同時被 inline 執行而讀到 processing。
+    monkeypatch.setattr(get_settings(), "inline_worker_fallback", False)
     headers = _auth_headers()
     client.put("/api/settings", headers=headers, json={"llm_provider": "none"})
     sess = client.post(
@@ -54,6 +60,16 @@ def test_full_pipeline_report_manual_calibration_and_mp4_exports(tmp_path: Path)
         ],
     )
     v_bytes = v_path.read_bytes()
+    source_sha = hashlib.sha256(v_bytes).hexdigest()
+    observed_sources = []
+    analyze_video = CoarseToFineDetector.analyze_video
+
+    def analyze_original(detector, video_path, *args, **kwargs):
+        with Path(video_path).open("rb") as stream:
+            observed_sources.append(hashlib.file_digest(stream, "sha256").hexdigest())
+        return analyze_video(detector, video_path, *args, **kwargs)
+
+    monkeypatch.setattr(CoarseToFineDetector, "analyze_video", analyze_original)
 
     init_r = client.post(
         "/api/uploads/initiate",
@@ -92,6 +108,7 @@ def test_full_pipeline_report_manual_calibration_and_mp4_exports(tmp_path: Path)
 
     assert worker_res["status"] == "completed"
     assert worker_res["segments_detected"] == 3
+    assert observed_sources and all(value == source_sha for value in observed_sources)
 
     swings_r = client.get(f"/api/videos/{video_id}/swings", headers=headers)
     assert swings_r.status_code == 200
@@ -132,7 +149,9 @@ def test_full_pipeline_report_manual_calibration_and_mp4_exports(tmp_path: Path)
     assert report["summary"]["total_swings"] >= 3
     assert report["coach_report"]["provider"] == "none"
     assert report["coach_report"]["llm_enabled"] is False
-    assert len(report["coach_report"]["priority_fixes"]) >= 1
+    assert report["coach_report"]["summary"]
+    # 本例最多兩球正式揮桿；品質待確認時可保留空觀察，不可強行開課表。
+    assert report["coach_report"]["priority_fixes"] == []
 
     # 測試匯出：1) 單球原始比例 MP4，2) 雙球 9:16 直式精選合輯 MP4
     swings_after = client.get(f"/api/videos/{video_id}/swings", headers=headers).json()["items"]

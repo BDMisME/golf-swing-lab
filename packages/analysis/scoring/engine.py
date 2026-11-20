@@ -33,16 +33,16 @@ def compute_swing_score(
     metrics: list[dict[str, Any]],
     quality_metadata: dict[str, Any] | None = None,
     weights: dict[str, float] | None = None,
-    score_version: str = "score-v2.1",
+    score_version: str = "score-v2.2",
     min_confidence: float = 0.50,
     min_coverage_gate: float = 0.70,
     label: str = "valid_swing",
 ) -> ScoreComputeResult:
     """
-    計算可解釋、確定性 (deterministic) 之內部 2D DTL 動作指標分數 (score-v2.1)。
+    計算可解釋、確定性 (deterministic) 之內部 2D DTL 動作指標分數 (score-v2.2)。
     嚴格遵循最高誠信原則：
     1. 動作分類硬門檻 (Classification Gate)：非 valid_swing (如走路、空揮、放球) 嚴禁給分 (overall_nullable=None)。
-    2. 真實扣分曲線：嚴重抬頭起身、節奏失調 (如 ratio 1.5 或 4.0)、收桿失衡予以嚴厲扣分 (30~55分)，杜絕爛球虛高 70+ 分。
+    2. 使用可追溯的內部參考曲線；與參考值的偏差不等於身體成因或觸球品質。
     3. 不虛構球速、飛行距離或 3D 角度。
     """
     active_weights = dict(DEFAULT_WEIGHTS)
@@ -80,7 +80,11 @@ def compute_swing_score(
             explanation=f"非正式有效揮桿動作（檢測為 {effective_label}，如走路、撿球或空揮試擺），不予進行揮桿動作技術評分。",
         )
 
-    m_map: dict[str, dict[str, Any]] = {m["metric_key"]: m for m in metrics}
+    m_map: dict[str, dict[str, Any]] = {
+        m["metric_key"]: m for m in metrics
+        if isinstance(m.get("value"), (int, float)) and not isinstance(m["value"], bool) and math.isfinite(m["value"])
+        and isinstance(m.get("confidence"), (int, float)) and 0 <= m["confidence"] <= 1
+    }
     subscores: dict[str, Any] = {}
 
     # 1. 軀幹前傾穩定 (spine_tilt_stability, 25%)
@@ -144,7 +148,7 @@ def compute_swing_score(
             "formula": "clip(100 - max(0, ratio - 0.05) / 0.18 * 85, 15, 100)",
             "how_calculated": (
                 f"計算準備至擊球期間頭部相對於軀幹長度之最大 2D 位移比 r={disp:.3f}；"
-                "r ≤ 0.05 得 100 分，位移過大（抬頭或晃動）大幅扣分。"
+                "r ≤ 0.05 得 100 分；超過此內部參考值依公式扣分。此投影量無法單獨判斷動作成因。"
             ),
         }
     else:
@@ -269,7 +273,7 @@ def compute_swing_score(
             "formula": "clip(100 - max(0, |ratio - 3.0| - 0.25) / 1.35 * 85, 15, 100)",
             "how_calculated": (
                 f"依上桿時間與下桿時間比值 ratio={ratio:.2f}:1 與基準 3.0:1 之差距計算；"
-                "差距 ≤ 0.25 得 100 分，節奏嚴重紊亂大幅扣分。"
+                "差距 ≤ 0.25 得 100 分。3:1 為產品內部參考，比例差異需配合個人節奏復查。"
             ),
         }
     else:
@@ -311,7 +315,7 @@ def compute_swing_score(
             "formula": "clip(min(100, hold_ms/1100*100) - max(0, sway-0.04)/0.14*55, 15, 100)",
             "how_calculated": (
                 f"收桿停留時間 {hold_ms:.0f}ms、下半身 2D 晃動比 {sway:.3f}；"
-                "停留超過 1100ms 且晃動 ≤ 0.04 得滿分，提早收桿或重心不穩予以扣分。"
+                "隨揮後連續可見停留超過 1100ms 且晃動 ≤ 0.04 得滿分。"
             ),
         }
     else:
@@ -341,7 +345,10 @@ def compute_swing_score(
         )
 
     partial_score = coverage < 0.999
-    if coverage < min_coverage_gate:
+    if q_meta.get("unreliable_for_ranking") or q_meta.get("is_ambiguous"):
+        overall_nullable = None
+        explanation = "事件時序或影像品質待確認，暫不彙總動作分數。請先復查候選球與關鍵影格。"
+    elif coverage < min_coverage_gate:
         overall_nullable = None
         explanation = (
             f"無法可靠評分：目前有效動作分項權重覆蓋率為 {coverage * 100:.0f}%（低於 70% 安全門檻）。"
@@ -510,7 +517,7 @@ def rank_session_swings(
         is_subpar = score is not None and score < 50.0
         prefix = "（本場相對最佳）" if is_subpar else ""
         if ratio is not None:
-            return f"{prefix}上下桿時間比 {ratio:.2f}:1（標準 3.0:1），節奏得分 {score if score is not None else 'N/A'} 分"
+            return f"{prefix}上下桿時間比 {ratio:.2f}:1（內部參考 3.0:1），節奏得分 {score if score is not None else 'N/A'} 分"
         return f"{prefix}揮桿節奏得分 {score if score is not None else 'N/A'} 分"
 
     def _finish_reason(s: dict[str, Any], score: float | None) -> str:
@@ -551,8 +558,8 @@ def rank_session_swings(
                 or "timing_anomaly" in r_flags
                 or item.get("review_status") == "needs_review"
             )
-            # 姿勢 (posture) 與 節奏 (tempo) 依賴精確的時序與事件對齊，嚴格排除爭議球
-            if cat in ("posture", "tempo") and is_ambiguous:
+            # 自動精選皆需可靠片段；明確人工置頂另有上層分支處理。
+            if is_ambiguous:
                 return True
             return False
 

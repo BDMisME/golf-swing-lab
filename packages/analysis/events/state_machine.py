@@ -982,6 +982,9 @@ class SwingPhaseStateMachine:
         )
         if is_walking_or_other:
             label = "walking"
+        elif best_h.stroke_amplitude < 0.035 and best_h.follow_amplitude < 0.035:
+            # 微小往返或放下球桿不足以證明完成空揮，保留候選供人工核對。
+            label = "swing_candidate"
         elif is_practice:
             label = "practice_swing"
         else:

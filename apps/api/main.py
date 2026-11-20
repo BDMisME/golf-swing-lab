@@ -70,6 +70,7 @@ from packages.analysis.coach import (
     GolfCoachProvider,
     OpenAICompatibleCoachProvider,
     RuleBasedCoachProvider,
+    coaching_eligible,
     compute_swing_action_differences,
     generate_deep_vision_insight,
 )
@@ -855,13 +856,14 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
         "notes": seg.notes,
         "top_time_ms": event_map.get("top"),
         "impact_time_ms": event_map.get("impact_estimated"),
-        "overall_score": score.overall_nullable if score else None,
+        "finish_time_ms": event_map.get("finish"),
+        "overall_score": score.overall_nullable if score and not is_unreliable else None,
         "ig_visual_score": score.ig_visual_score if score else None,
         "partial_score": score.partial_score if score else True,
         "coverage": cov_val,
         "coverage_ratio": cov_val,
         "score_version": score.score_version if score else "score-v1",
-        "score_explanation": score.explanation if score else "",
+        "score_explanation": "事件或影像品質待確認，請先核對關鍵影格。" if is_unreliable else (score.explanation if score else ""),
         "subscores": score.subscores_json if score else {},
         "ball_trajectory": (
             q_meta.get("ball_trajectory", [])
@@ -895,11 +897,11 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
         ],
         "action_differences": [
             d.model_dump()
-            for d in compute_swing_action_differences(
+            for d in (compute_swing_action_differences(
                 subscores=score.subscores_json if score else {},
-                events=[{"event_name": e.event_name, "time_ms": e.time_ms} for e in events],
+                events=[{"event_name": e.event_name, "time_ms": e.time_ms, "confidence": e.confidence} for e in events],
                 metrics=[{"metric_key": m.metric_key, "value": m.value} for m in metrics],
-            )
+            ) if not is_unreliable and seg.label == "valid_swing" else [])
         ],
     }
 
@@ -963,7 +965,7 @@ def list_video_swings(
 
 
 def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) -> None:
-    """當使用者手動新增或拉動揮桿邊界時，針對新時間區段重新執行精掃與 Score v1 計算。"""
+    """當使用者手動新增或拉動揮桿邊界時，以原片重新精掃及計分。"""
     s = get_settings()
     storage = get_storage_service()
     user_setting = db.scalar(select(UserSetting).where(UserSetting.owner_id == video.owner_id))
@@ -974,7 +976,7 @@ def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) ->
     )
 
     with tempfile.TemporaryDirectory(prefix="gsl_manual_seg_") as tmp_dir:
-        src_key = video.proxy_storage_key or video.storage_key
+        src_key = video.storage_key
         local_v = Path(tmp_dir) / "video.mp4"
         try:
             storage.download_to_path(src_key, local_v)
@@ -1036,6 +1038,7 @@ def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) ->
                 quality_metadata=cand.quality_metadata,
                 weights=custom_weights,
                 score_version=s.scoring_version,
+                label=seg.label,
             )
             db.add(
                 SwingScore(
@@ -1404,9 +1407,13 @@ async def get_session_report(
             db.scalars(
                 select(SwingSegment)
                 .where(SwingSegment.video_id.in_(video_ids))
-                .order_by(SwingSegment.sequence_no.asc(), SwingSegment.start_ms.asc())
+                .order_by(SwingSegment.start_ms.asc())
             ).all()
         )
+
+    # 各影片的 sequence_no 都由 1 開始，不能交錯排序後推論前後半場。
+    video_order = {video_id: index for index, video_id in enumerate(video_ids)}
+    segments.sort(key=lambda segment: (video_order[segment.video_id], segment.start_ms))
 
     serialized_swings = [_serialize_segment(db, s, include_detail=False) for s in segments]
     valid_swings = [
@@ -1414,14 +1421,15 @@ async def get_session_report(
     ]
     practice_swings = [s for s in serialized_swings if s["label"] == "practice_swing"]
     needs_review = [s for s in serialized_swings if s["review_status"] == "needs_review"]
-    scorable_swings = [s for s in serialized_swings if s["overall_score"] is not None]
+    scorable_swings = [s for s in serialized_swings if s["overall_score"] is not None and coaching_eligible(s)]
 
     overall_scores = [float(s["overall_score"]) for s in scorable_swings]
     avg_overall = round(sum(overall_scores) / len(overall_scores), 1) if overall_scores else None
 
     # 計算前半場 vs 後半場趨勢
     trend_delta: float | None = None
-    if len(overall_scores) >= 2:
+    score_versions = {s["score_version"] for s in scorable_swings}
+    if len(overall_scores) >= 6 and len(score_versions) == 1:
         mid = len(overall_scores) // 2
         first_half = sum(overall_scores[:mid]) / len(overall_scores[:mid])
         second_half = sum(overall_scores[mid:]) / len(overall_scores[mid:])
@@ -1463,6 +1471,8 @@ async def get_session_report(
         "scorable_ratio": round(len(scorable_swings) / max(1, len(valid_swings)), 3),
         "average_overall_score": avg_overall,
         "trend_delta": trend_delta,
+        "trend_sample_count": len(scorable_swings),
+        "trend_status": "available" if trend_delta is not None else "insufficient_comparable_swings",
         "subscore_averages": subscore_averages,
     }
 

@@ -1,0 +1,122 @@
+{
+  "scope": "實拍原片經 ASGI API、主機 Worker、Docker PostgreSQL／Redis 及 Local Storage；未執行瀏覽器或六服務 Compose E2E。",
+  "source": "11秒.mov",
+  "sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+  "llm_provider": "none",
+  "independent_accuracy_status": "NOT_VALIDATED",
+  "upload_parts": 5,
+  "worker": {
+    "status": "completed",
+    "job_id": "c51adc7c-9ef9-48d4-a345-616cb16496ab",
+    "segments_detected": 1
+  },
+  "summary": {
+    "session_id": "4065208b-4fb4-48af-bd78-776ac0b43402",
+    "club": "7I",
+    "handedness": "right",
+    "total_swings": 1,
+    "valid_swings": 1,
+    "practice_swings": 0,
+    "scorable_ratio": 1.0,
+    "average_overall_score": 85.1,
+    "trend_delta": null,
+    "trend_sample_count": 1,
+    "trend_status": "insufficient_comparable_swings",
+    "subscore_averages": {
+      "spine_tilt_stability": 100.0,
+      "head_stability": 29.1,
+      "path_repeatability": 83.4,
+      "tempo_consistency": 100.0,
+      "finish_balance": 95.2
+    }
+  },
+  "coach": {
+    "provider": "none",
+    "model": "rule-coach-v2",
+    "llm_enabled": false,
+    "notice": "依可觀測的 2D 指標與時間碼提供離線復盤。",
+    "summary": "本場次有 1 球可用於復盤、0 球待確認，另有 0 次空揮。先補錄至至少 3 球，確認差異是否重複出現，再選擇練習重點。",
+    "observations": [
+      {
+        "title": "準備至推估擊球的軀幹投影變化（1 球可觀測）",
+        "detail": "內部指標中位數 100.0 分。代表球 #1。比較準備姿勢 (Address) 與疑似擊球瞬間之 2D 軀幹前傾角度差 Δ=1.24°；Δ ≤ 2.0° 得 100 分，超過則隨起身/下沉幅度線性扣分。",
+        "segment_id": "f0121678-d4a9-4a79-a3a1-c267154a5a2d",
+        "time_ms": 3807,
+        "metric_key": "spine_tilt_delta_deg",
+        "metric_value": 1.24,
+        "confidence": 0.999
+      },
+      {
+        "title": "準備至推估擊球的頭部相對位移（1 球可觀測）",
+        "detail": "內部指標中位數 29.1 分。代表球 #1。計算準備至擊球期間頭部相對於軀幹長度之最大 2D 位移比 r=0.200；r ≤ 0.05 得 100 分；超過此內部參考值依公式扣分。此投影量無法單獨判斷動作成因。",
+        "segment_id": "f0121678-d4a9-4a79-a3a1-c267154a5a2d",
+        "time_ms": 3807,
+        "metric_key": "head_displacement_ratio",
+        "metric_value": 0.2001,
+        "confidence": 0.994
+      },
+      {
+        "title": "手部投影軌跡（1 球可觀測）",
+        "detail": "內部指標中位數 83.4 分。代表球 #1。評估單球上下桿手腕 2D 平面間隙 gap=0.087；gap ≤ 0.05 得 100 分（單球路徑穩定度，未結合多球重複性）。",
+        "segment_id": "f0121678-d4a9-4a79-a3a1-c267154a5a2d",
+        "time_ms": 3540,
+        "metric_key": "hand_path_deviation_ratio",
+        "metric_value": 0.0874,
+        "confidence": 0.661
+      },
+      {
+        "title": "上下桿時間比（1 球可觀測）",
+        "detail": "內部指標中位數 100.0 分。代表球 #1。依上桿時間與下桿時間比值 ratio=3.00:1 與基準 3.0:1 之差距計算；差距 ≤ 0.25 得 100 分。3:1 為產品內部參考，比例差異需配合個人節奏復查。",
+        "segment_id": "f0121678-d4a9-4a79-a3a1-c267154a5a2d",
+        "time_ms": 3540,
+        "metric_key": "backswing_downswing_ratio",
+        "metric_value": 3.0,
+        "confidence": 0.802
+      },
+      {
+        "title": "收桿可見停留與晃動（1 球可觀測）",
+        "detail": "內部指標中位數 95.2 分。代表球 #1。收桿停留時間 2267ms、下半身 2D 晃動比 0.052；隨揮後連續可見停留超過 1100ms 且晃動 ≤ 0.04 得滿分。",
+        "segment_id": "f0121678-d4a9-4a79-a3a1-c267154a5a2d",
+        "time_ms": 6407,
+        "metric_key": "finish_sway_ratio",
+        "metric_value": 0.0521,
+        "confidence": 1.0
+      }
+    ],
+    "priority_fixes": [],
+    "uncertainties": [
+      "2D 後方影像提供畫面中的位置與時序。觸球結果與身體原因需要原片和其他觀測核對。",
+      "內部動作分數與示範差異用於復盤，練習目標應配合個人身體條件。"
+    ]
+  },
+  "swings": [
+    {
+      "label": "valid_swing",
+      "review_status": "auto_accepted",
+      "score_version": "score-v2.2",
+      "overall_score": 85.1
+    }
+  ],
+  "exports": [
+    {
+      "layout": "original",
+      "download_http_status": 200,
+      "bytes": 1025538,
+      "codec": "h264",
+      "width": 720,
+      "height": 1280,
+      "duration_ms": 5066,
+      "has_audio": false
+    },
+    {
+      "layout": "9:16",
+      "download_http_status": 200,
+      "bytes": 1025538,
+      "codec": "h264",
+      "width": 720,
+      "height": 1280,
+      "duration_ms": 5066,
+      "has_audio": false
+    }
+  ]
+}

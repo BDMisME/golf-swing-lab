@@ -1,4 +1,5 @@
 import hashlib
+import pytest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from apps.api.models import AnalysisJob
 from packages.analysis.probe import probe_video_file
 from packages.storage.s3_client import sanitize_filename
 from tests.fixtures.video_factory import create_synthetic_dtl_video
+
+pytestmark = pytest.mark.usefixtures("synthetic_pose_rig")
 
 client = TestClient(app)
 

@@ -52,7 +52,7 @@ def _build_priority_fix(
     # 篩選具備改善建議資格（Coaching Eligibility）的真實動作缺陷
     real_defects = []
     for c in comparisons:
-        if not (c.is_comparable and c.is_reliable):
+        if not (c.is_comparable and c.is_reliable and c.confidence >= 0.65):
             continue
         # 【P0 守衛】：若使用者數值落在實驗性參考區間內 (within_benchmark)，
         # 即使與示範選手有差異，亦代表個人風格差異，絕不得視為使用者動作缺陷，嚴禁配發 Drill！
@@ -90,131 +90,55 @@ def _build_priority_fix(
     u_str = top_diff.user_value_display or f"{top_diff.user_value}{top_diff.unit}"
     r_str = top_diff.ref_value_display or f"{top_diff.ref_value}{top_diff.unit}"
     d_str = top_diff.delta_display or f"{'+' if (top_diff.delta or 0) > 0 else ''}{top_diff.delta}{top_diff.unit}"
-    delta_val = top_diff.delta or 0.0
 
     actionable_drill = None
     retest_metric_target = None
 
-    if top_diff.id == "address_spine_tilt":
-        if delta_val < 0:
-            priority_fix_summary = (
-                f"在準備姿勢（Address）經長寬比等比例校正後，軀幹前傾角為 {u_str}（示範選手為 {r_str}，偏直立 {d_str}）。"
-                f"此為站姿幾何設定差異，建議檢視髖部後推（Hip Hinge）幅度，使胸部自然罩住球位。"
-            )
-        else:
-            priority_fix_summary = (
-                f"在準備姿勢（Address）經長寬比等比例校正後，軀幹前傾角為 {u_str}（示範選手為 {r_str}，前傾較深 {d_str}）。"
-                f"建議確認重心分布，避免身體過度前傾壓迫腳趾。"
-            )
+    priority_fix_summary = (
+        f"{top_diff.phase_zh or top_diff.phase} 的 {top_diff.metric_name or top_diff.name_zh}，"
+        f"使用者為 {u_str}，示範為 {r_str}，差異為 {d_str}。"
+        "請先核對關鍵影格與同鏡位的其他球，再決定是否練習調整。"
+    )
+    names_and_cues = {
+        "address_spine_tilt": (
+            "站姿髖關節鉸鏈與準備影格核對",
+            "以舒適的髖部彎曲幅度準備，讓手臂自然垂放，對照自己的站姿是否每球一致。",
+        ),
+        "top_spine_retention": (
+            "頂點肩髖連線核對",
+            "慢速揮桿至頂點，觀察肩髖連線的變化方向，保持舒適幅度。",
+        ),
+        "impact_spine_delta": (
+            "準備與擊球影格核對",
+            "慢速半揮桿，並排檢視準備與推估擊球時的肩髖連線。",
+        ),
+        "top_head_displacement": (
+            "頭部投影位移核對",
+            "讓頭頸自然隨身體轉動，以慢放觀察位移是否在多球重複出現。",
+        ),
+        "swing_tempo_ratio": (
+            "個人節奏重複練習",
+            "保持自己的自然節拍，分別比較上桿和下桿耗時，觀察同一組內的變動。",
+        ),
+        "finish_spine_angle": (
+            "自然收桿觀察",
+            "以舒適速度揮桿，讓身體自然轉動至站定，再放下球桿。",
+        ),
+    }
+    if top_diff.id in names_and_cues:
+        drill_name, cue = names_and_cues[top_diff.id]
         actionable_drill = {
-            "name": "站姿髖關節鉸鏈（Hip Hinge）前傾設定 Drill",
-            "preparation": "雙腳與肩同寬自然站立，雙手橫握球桿貼於大腿前側。",
-            "execution": "膝蓋微曲保持彈性，感受髖部向後推動讓桿身順大腿下滑至膝蓋上方，上半身自然前傾約 35°~40°。",
-            "checkpoint": "以 0.25× 慢動作停格檢視準備姿勢，背部維持平直延伸，非彎腰弓背或過度站直。",
+            "name": drill_name,
+            "preparation": "固定同一球桿與鏡位，先錄 3 球作為個人基準。",
+            "execution": cue,
+            "checkpoint": "完成 5 次舒適速度練習後，再錄 3 球正常揮桿，核對原片、量測範圍與觸球感受。",
         }
-        retest_metric_target = "下次練習 5 球，目標：站姿軀幹前傾角調整至 35.0°~42.0° 參考區間。"
-
-    elif top_diff.id == "top_spine_retention":
-        priority_fix_summary = (
-            f"在上桿頂點（Top）觀測到前傾維持變化為 {u_str}（示範選手為 {r_str}，變化偏大 {d_str}）。"
-            f"顯示上桿至頂點時胸部前傾軸心有所抬起，建議在換向過程維持後背角度。"
-        )
-        actionable_drill = {
-            "name": "臀部貼牆維持前傾軸心 Drill",
-            "preparation": "站姿就位時，右臀後方輕觸球包或牆面（距離約 2 公分）。",
-            "execution": "上桿時感受右臀輕貼，維持骨盆深度與軀幹前傾角度，避免頂點提早起立。",
-            "checkpoint": "錄影對照 0.25× 慢動作，頂點瞬間胸口依然朝向球位。",
-        }
-        retest_metric_target = "下次練習 5 球，目標：頂點前傾維持變化量控制在 ≤3.5° 內。"
-
-    elif top_diff.id == "top_head_displacement":
-        priority_fix_summary = (
-            f"在上桿頂點（Top）觀測到頭部相對位移比為 {u_str}（示範選手為 {r_str}，位移偏大 {d_str}）。"
-            f"上桿過程頭部空間位移較大，建議運用慢動作觀察頂點頭部軸心穩定度。"
-        )
-        actionable_drill = {
-            "name": "定點視線鎖定 Drill",
-            "preparation": "在球位後方 5 公分處設定一固定地面視覺標記點。",
-            "execution": "揮桿全程視線專注於該標記，上桿至頂點維持頭部空間定位。",
-            "checkpoint": "以 0.25× 慢動作檢視，上桿頂點頭部高度與站姿保持一致，無下沉或拔起。",
-        }
-        retest_metric_target = "下次練習 5 球，目標：頂點頭部位移比控制在 ≤8.0% 身長內。"
-
-    elif top_diff.id == "impact_spine_delta":
-        priority_fix_summary = (
-            f"在擊球瞬間（Impact）觀測到前傾角度變化為 {u_str}（示範選手為 {r_str}，變化偏大 {d_str}）。"
-            f"下桿至觸球瞬間前傾角度變化偏大，顯示有提早起立或脫離原始旋轉平面的傾向。"
-        )
-        actionable_drill = {
-            "name": "擊球維持胸口罩球 Drill",
-            "preparation": "胸前抱一球桿橫放於雙肩，進入標準站姿。",
-            "execution": "啟動下桿轉身至擊球瞬間，確保桿身持續指向球位前方地面，感受前傾維持。",
-            "checkpoint": "對照 0.25× 慢動作，擊球瞬間脊椎角度與站姿相比變化不超過 3.5°。",
-        }
-        retest_metric_target = "下次練習 5 球，目標：擊球前傾角度變化控制在 ≤3.5° 內。"
-
-    elif top_diff.id == "swing_tempo_ratio":
-        if delta_val > 0:
-            priority_fix_summary = (
-                f"在擊球瞬間（Impact）上下桿節奏時間比為 {u_str}（示範選手為 {r_str}，比例偏大 {d_str}）。"
-                f"上桿耗時相對於下桿較長，轉換啟動偏慢，建議運用慢動作對照頂點換向節奏。"
-            )
-        else:
-            priority_fix_summary = (
-                f"在擊球瞬間（Impact）上下桿節奏時間比為 {u_str}（示範選手為 {r_str}，比例偏小 {d_str}）。"
-                f"上桿轉換過於急促，建議在上桿頂點給予充足時間完成蓄力。"
-            )
-        actionable_drill = {
-            "name": "三拍默數節奏轉換 Drill",
-            "preparation": "正常站姿，心中默念節奏口訣「1-2 上桿... 3 啟動釋放」。",
-            "execution": "頂點給予 0.1 秒的從容過渡感，避免雙手急躁下砸。",
-            "checkpoint": "錄影確認上桿頂點有清晰的換向過渡軌跡，非急促折返。",
-        }
-        retest_metric_target = "下次練習 5 球，目標：上下桿時間比維持於 2.7:1 至 3.3:1 區間。"
-
-    elif top_diff.id == "impact_hip_clearance":
-        priority_fix_summary = (
-            f"在擊球瞬間（Impact）觀測到骨盆2D平面相對位移比為 {u_str}（示範選手為 {r_str}，差異 {d_str}）。"
-            f"此指標為 2D 影像雙髖中點在投影平面之歐氏位移距離，無法推論 3D 骨盆旋轉角度或臀部後退方向，"
-            f"不配發單向 Drill，降級為純客觀幾何觀察。"
-        )
-        actionable_drill = None
-        retest_metric_target = "建議在 0.25× 慢動作停格檢視擊球瞬間骨盆平面位置與重心維持。"
-
-    elif top_diff.id == "finish_spine_angle":
-        priority_fix_summary = (
-            f"在收桿平衡（Finish）觀測到軀幹直立角為 {u_str}（示範選手為 {r_str}，差異 {d_str}）。"
-            f"收桿結束時身體未完全隨動力自然站直，可能影響動作平衡與完整性。"
-        )
-        actionable_drill = {
-            "name": "3 秒雕像收桿平衡 Drill",
-            "preparation": "正常全揮桿練習。",
-            "execution": "揮桿結束後維持胸口朝向目標、右腳鞋底垂直離地的收桿姿勢，心中默數 1-2-3 不移動雙腳。",
-            "checkpoint": "身體平穩站定，不前後晃動或提早收力放桿。",
-        }
-        retest_metric_target = "下次練習 5 球，目標：收桿完全站定直立，前傾角保持在 12.0° 內。"
-
-    elif top_diff.id == "address_wrist_height":
-        if delta_val < 0:
-            priority_fix_summary = (
-                f"在準備姿勢（Address）觀測到雙手手腕基準高度為 {u_str}（示範選手為 {r_str}，偏低 {d_str}）。"
-                f"此為個人站姿與手臂自然垂放設定差異，不代表動作缺陷。建議透過慢放跳轉檢視手腕與大腿間距是否自然舒展。"
-            )
-        else:
-            priority_fix_summary = (
-                f"在準備姿勢（Address）觀測到雙手手腕基準高度為 {u_str}（示範選手為 {r_str}，偏高 {d_str}）。"
-                f"此為個人站姿設定差異，顯示手臂向前伸展幅度較大，可對照示範選手觀察站位距離。"
-            )
-        actionable_drill = None
-        retest_metric_target = "建議在 0.25× 慢動作播放器中對照示範選手的準備站姿手腕距離，視擊球舒適度自行微調。"
-
+        retest_metric_target = "比較自己的前後兩組中位數與變動範圍，並確認實際觸球感受。"
     else:
-        priority_fix_summary = (
-            f"在 {top_diff.phase_zh or top_diff.phase} 觀測到 {top_diff.metric_name or top_diff.name_zh} 為 {u_str}（示範選手為 {r_str}，差異 {d_str}）。"
-            f"建議使用 0.25× 慢動作同步比對兩者在該影格的姿勢特徵。"
-        )
-        actionable_drill = None
-        retest_metric_target = f"建議透過慢放跳轉至 {top_diff.phase_zh or top_diff.phase} 觀察動作差異。"
+        priority_fix_summary += "此項先保留為畫面位置觀察。"
+        if top_diff.id == "impact_hip_clearance":
+            priority_fix_summary += "單一骨盆投影位移無法推論 3D 骨盆旋轉或腳底壓力分布。"
+        retest_metric_target = f"慢放核對 {top_diff.phase_zh or top_diff.phase} 的影格與拍攝條件。"
 
     return PriorityFixItem(
         focus_area=obs_item,

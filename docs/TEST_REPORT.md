@@ -1,5 +1,23 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## 教練用途與偵測證據修正（2026-11-20）
+
+基準 `5bd01a1`，migration head `0009_proxy_frame_map`。全程核心驗證為 `LLM_PROVIDER=none`；LLM Adapter 僅測 Mock 契約。未宣稱本輪執行真人教練成效研究。詳見 [教練評測報告](COACH_AND_DETECTION_REVIEW.md)。
+
+| 層級 | 本輪實際執行 | 結果與限制 |
+| --- | --- | --- |
+| 單元／SQLite／CV | `test_coach_evidence_quality.py`、`test_vnext*.py`、Storage、離線 LLM、評分、DTL、教練、Tracer、姿勢比較、R5–R7 合成影格及自動校正指定回歸 | **122 passed、33 skipped**，27.19 秒。跳過者受個別容器／外部旗標限制，不計為通過。新增 11 項模型／教學證據回歸，正式模式禁止使用色標捷徑。 |
+| Docker 基礎服務整合 | 隔離 PostgreSQL 16（35432）／Redis 7（36379）、暫存 Local Storage、主機 ASGI 與 Worker；Migration 空庫升 head | **31 passed**，39.10 秒。涵蓋 Auth、上傳續傳、重掃人工保留、離線報告、單／雙球匯出、Tracer 授權與狀態、Golden Set 與 PostgreSQL 補派。不是六服務容器 E2E。 |
+| 前端 | TypeScript、Vitest、Next.js production build | **12／12 測試通過**，型別與建置通過。頁面僅調整教學措辭；此輪未做瀏覽器互動驗收。 |
+| 靜態與契約 | Ruff（F／B／E7／E9，忽略 B008）、mypy、重新產生 OpenAPI／TypeScript 並比對 | 指定 Ruff 通過；mypy **92 檔無錯誤**；兩份生成契約無差異。 |
+| 實拍直接模型評測 | `scripts/evaluate_coach_evidence.py` 對 11 秒及 139 秒 HEVC 原片執行模型、量測、分數與規則報告 | 1 球及 12 球完整揮桿；後者另 2 個待確認候選。Top MAE **87.7 ms**、推估擊球 MAE **23.7 ms** 僅為現有開發標註對齊。原始輸出見 [數據](reports/coach_review_20261120.json)。獨立準確度 `NOT_VALIDATED`。 |
+| 實拍 API 工作流 | 11 秒原片分 5 片上傳、驗證 SHA256、主機 Worker 分析、離線報告、原比例與 9:16 一般 MP4 下載及 ffprobe | 1 球、報告未強開場次課表；兩份 H.264、720×1280、5.066 秒、HTTP 200，各 1,025,538 bytes；輸出無音軌，未宣稱音訊保留。見 [API 證據](reports/coach_review_api_20261120.json)。執行於隔離 DB／儲存，不改個人既有資料。 |
+| 真實裝置、獨立效度與追蹤 | 未執行新的 iPhone Safari、真實長片盲測、真人教學成效或 120／240 fps 桿頭／真球雙人標註 | `NOT_VALIDATED`；Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。原片分析增加解碼負載，先前代理片長片基線不可沿用。 |
+
+測試過程發現舊 E2E 強制要求每份報告都有課表，不符合缺證據應棄答的新規則；已改驗證離線報告與不開錯課表，並由新增單元案例驗證重複可靠證據才產生一個重點。該 E2E 直接呼叫 Worker，因此只在該案例關閉 inline Worker，避免同一工作同時由背景執行而讀到 `processing`；其他需要 inline 的 Tracer 測試維持原設定。最終整合完整通過。
+
+實拍開發標註未修改。信心度、量測公式與窗口變動使歷史分數不可直接比較，因此新計算標記 `score-v2.2`，不將分數提高當作技術或球技改善的證據。
+
 ## vNext / R5 剩餘驗收複驗（2026-11-16）
 
 基準 `bba0fa3`，資料庫 head 為 `0009_proxy_frame_map`。使用 Mac15,7、macOS 26.5.1、FFmpeg 9.0.2、隔離 PostgreSQL 16／Redis 7／MinIO，及 `LLM_PROVIDER=none`。證據見 [驗收數據](reports/vnext_r5_acceptance.json)。

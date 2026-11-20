@@ -145,7 +145,7 @@ class CoarseToFineDetector:
             eligible_swings = [
                 s for s in results
                 if s.label == "valid_swing"
-                and s.review_status != "rejected"
+                and s.review_status == "auto_accepted"
                 and s.confidence >= 0.60
             ]
             trajs: dict[str, list[dict[str, Any]]] = {
@@ -204,7 +204,7 @@ class CoarseToFineDetector:
         duration_ms: int | None = None,
     ) -> CandidateSegmentResult | None:
         own_extractor = extractor is None
-        ext = extractor or create_pose_extractor()
+        ext = extractor or create_pose_extractor(backend=self.model_version)
         try:
             fine_frames = self._sample_video_window(
                 video_path=video_path,
@@ -289,9 +289,7 @@ class CoarseToFineDetector:
             else:
                 review_status = "auto_accepted"
 
-            if label == "practice_swing":
-                ball_strike_status = "no_ball"
-            elif mean_conf >= 0.68 and events:
+            if label == "valid_swing" and mean_conf >= 0.68 and events:
                 ball_strike_status = "estimated_strike"
             else:
                 ball_strike_status = "strike_unknown"
@@ -457,6 +455,13 @@ class CoarseToFineDetector:
                     flags_set.add("timing_anomaly")
                     review_status = "needs_review"
 
+            # 精修不得讓階段倒序；保留觀測時間，降級而非補造一套時序。
+            phase_times = [event.time_ms for event in events]
+            if (phase_times and any(a >= b for a, b in zip(phase_times, phase_times[1:], strict=False))) or label in {"walking", "swing_candidate"}:
+                flags_set.add("incomplete_swing_phases")
+                review_status = "needs_review"
+                label = "swing_candidate"
+                ball_strike_status = "strike_unknown"
             review_flags = sorted(flags_set)
 
             # ---------------------------------------------------------
@@ -558,6 +563,9 @@ class CoarseToFineDetector:
                     wrist_traj.append(point_entry)
 
             quality_meta = {
+                "metric_version": "observable-v3",
+                "pose_sources": sorted({fr.source for fr in fine_frames}),
+                "analysis_input": "source_video",
                 "mean_brightness": round(float(np.mean(brights or [0.0])), 2),
                 "mean_sharpness": round(float(np.mean(sharps or [0.0])), 2),
                 "max_camera_motion": round(float(np.max(cam_motions or [0.0])), 4),
@@ -574,7 +582,7 @@ class CoarseToFineDetector:
                 "hypotheses": [h.to_dict() for h in last_hyps],
                 "selection_rationale": last_rationale,
                 "is_ambiguous": last_is_ambiguous,
-                "unreliable_for_ranking": bool(last_is_ambiguous or "timing_anomaly" in flags_set),
+                "unreliable_for_ranking": review_status == "needs_review",
             }
 
             return CandidateSegmentResult(
@@ -621,8 +629,9 @@ class CoarseToFineDetector:
                     break
                 actual_pts_ms = int(round(cap.get(cv2.CAP_PROP_POS_MSEC)))
                 if actual_pts_ms <= 0 and frame_idx > 0:
-                    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                    actual_pts_ms = start_ms + int(round((frame_idx / fps) * 1000))
+                    # 時間碼缺失時跳過，保留原片可觀測的時間來源。
+                    frame_idx += 1
+                    continue
 
                 if actual_pts_ms > end_ms:
                     break
@@ -631,7 +640,7 @@ class CoarseToFineDetector:
                     pose_res, prev_gray, prev_wrist = extractor.analyze_frame(
                         frame_bgr=frame,
                         time_ms=actual_pts_ms,
-                        frame_idx=frame_idx,
+                        frame_idx=max(0, int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1),
                         prev_gray=prev_gray,
                         prev_wrist=prev_wrist,
                     )

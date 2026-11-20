@@ -1001,7 +1001,8 @@ def test_priority_fix_unit_agnostic_severity_sorting():
     assert p_fix is not None
     assert p_fix.metric_id == "impact_spine_delta"
     assert p_fix.actionable_drill is not None
-    assert "胸口罩球" in p_fix.actionable_drill["name"]
+    assert p_fix.metric_id == "impact_spine_delta"
+    assert "影格核對" in p_fix.actionable_drill["name"]
 
 
 def test_priority_fix_safe_degradation_without_drill():

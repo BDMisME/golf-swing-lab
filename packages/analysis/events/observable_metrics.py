@@ -105,22 +105,22 @@ def compute_observable_metrics(
     if f_addr and f_imp and "nose" in f_addr.landmarks:
         sh = _midpoint(f_addr, "left_shoulder", "right_shoulder")
         hp = _midpoint(f_addr, "left_hip", "right_hip")
-        torso_len = math.hypot(sh[0] - hp[0], sh[1] - hp[1]) if (sh and hp) else 0.22
-        torso_len = max(0.08, torso_len)
+        aspect = f_addr.image_width / f_addr.image_height if f_addr.image_width and f_addr.image_height else 1.0
+        torso_len = math.hypot((sh[0] - hp[0]) * aspect, sh[1] - hp[1]) if (sh and hp) else 0.0
         addr_nose = _get_lm_xyv(f_addr.landmarks.get("nose"))
-        if addr_nose:
+        if addr_nose and sh and hp and torso_len > 1e-4 and min(sh[2], hp[2], addr_nose[2]) >= 0.50:
             max_disp = 0.0
             vis_vals = [addr_nose[2]]
             for fr in frames:
                 if f_addr.time_ms <= fr.time_ms <= f_imp.time_ms and "nose" in fr.landmarks:
                     n_lm = _get_lm_xyv(fr.landmarks.get("nose"))
                     if n_lm and n_lm[2] >= 0.50:
-                        d = math.hypot(n_lm[0] - addr_nose[0], n_lm[1] - addr_nose[1]) / torso_len
+                        d = math.hypot((n_lm[0] - addr_nose[0]) * aspect, n_lm[1] - addr_nose[1]) / torso_len
                         max_disp = max(max_disp, d)
                         vis_vals.append(n_lm[2])
             if len(vis_vals) >= 2 and min(vis_vals) >= 0.50:
                 head_ratio = round(max_disp, 4)
-                head_conf = round(float(np.mean(vis_vals)), 3)
+                head_conf = round(min(sh[2], hp[2], float(np.mean(vis_vals))), 3)
 
     metrics.append(
         {
@@ -178,6 +178,8 @@ def compute_observable_metrics(
             is_timing_anomalous = True
         if "timing_anomaly_detected" in top_ev.detection_sources or "timing_anomaly_detected" in imp_ev.detection_sources:
             is_timing_anomalous = True
+    if start_ev and top_ev and start_ev.time_ms >= top_ev.time_ms:
+        is_timing_anomalous = True
 
     if is_timing_anomalous or not (start_ev and top_ev and imp_ev):
         metrics.append(
@@ -215,8 +217,8 @@ def compute_observable_metrics(
         )
     else:
         # 嚴格以 finalized event timestamps 計算時間型指標 (P0-B: 杜絕混用影格時間產生不同數值)
-        bs_ms = max(80, top_ev.time_ms - start_ev.time_ms)
-        ds_ms = max(60, imp_ev.time_ms - top_ev.time_ms)
+        bs_ms = top_ev.time_ms - start_ev.time_ms
+        ds_ms = imp_ev.time_ms - top_ev.time_ms
         tempo_ratio = round(bs_ms / float(ds_ms), 2)
         tempo_conf = round(min(start_ev.confidence, top_ev.confidence, imp_ev.confidence), 3)
 
@@ -274,20 +276,33 @@ def compute_observable_metrics(
     finish_hold: float | None = None
     finish_sway: float | None = None
     finish_conf = 0.0
-    if f_imp and f_fin:
+    follow_ms = event_map.get("follow_through")
+    if f_fin and follow_ms is not None:
         post_frames = [
-            fr for fr in frames if fr.time_ms >= f_imp.time_ms and fr.pose_confidence >= 0.50
+            fr for fr in frames if follow_ms <= fr.time_ms <= f_fin.time_ms
         ]
         if len(post_frames) >= 2:
-            finish_hold = float(max(100, post_frames[-1].time_ms - post_frames[0].time_ms))
+            # 收桿窗口由隨揮至站定結束，只計算連續可見且手部仍維持高位的區間。
+            first_wrist = _midpoint(post_frames[0], "left_wrist", "right_wrist")
+            stable_frames: list[FramePoseResult] = []
+            for fr in post_frames:
+                wrist = _midpoint(fr, "left_wrist", "right_wrist")
+                hip = _midpoint(fr, "left_hip", "right_hip")
+                if (fr.pose_confidence < 0.50 or not wrist or not hip or not first_wrist
+                        or min(wrist[2], hip[2]) < 0.50 or wrist[1] > first_wrist[1] + 0.10):
+                    break
+                if stable_frames and fr.time_ms - stable_frames[-1].time_ms > 200:
+                    break
+                stable_frames.append(fr)
             hip_xs: list[float] = []
             confs_fin: list[float] = []
-            for fr in post_frames:
+            for fr in stable_frames:
                 hp = _midpoint(fr, "left_hip", "right_hip")
                 if hp:
                     hip_xs.append(hp[0])
                     confs_fin.append(hp[2])
             if len(hip_xs) >= 2:
+                finish_hold = float(stable_frames[-1].time_ms - stable_frames[0].time_ms)
                 finish_sway = round(float(max(hip_xs) - min(hip_xs)), 4)
                 finish_conf = round(float(np.mean(confs_fin)), 3)
 
@@ -299,6 +314,7 @@ def compute_observable_metrics(
             "confidence": finish_conf,
             "source": model_version,
             "observability": "observed_2d",
+            "details": {"window_start_ms": follow_ms, "window_end_ms": f_fin.time_ms if f_fin else None},
         }
     )
     metrics.append(

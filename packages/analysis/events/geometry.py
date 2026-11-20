@@ -59,7 +59,8 @@ def _spine_angle_deg(frame: FramePoseResult) -> tuple[float | None, float]:
     hp = _midpoint(frame, "left_hip", "right_hip")
     if not sh or not hp:
         return None, 0.0
-    dx = sh[0] - hp[0]
+    aspect = frame.image_width / frame.image_height if frame.image_width and frame.image_height else 1.0
+    dx = (sh[0] - hp[0]) * aspect
     dy = hp[1] - sh[1]
     if abs(dy) < 1e-4:
         return None, 0.0

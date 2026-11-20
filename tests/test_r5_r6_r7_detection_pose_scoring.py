@@ -1,4 +1,5 @@
 import json
+import pytest
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ from packages.analysis.detection.scanner import (
 from packages.analysis.evaluation.golden_eval import evaluate_against_golden
 from packages.analysis.scoring.engine import compute_swing_score, rank_session_swings
 from tests.fixtures.video_factory import create_synthetic_dtl_video
+
+pytestmark = pytest.mark.usefixtures("synthetic_pose_rig")
 
 
 def test_iou_and_window_deduplication() -> None:

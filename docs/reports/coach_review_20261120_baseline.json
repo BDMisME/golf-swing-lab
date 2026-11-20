@@ -1,0 +1,387 @@
+{
+  "scope": "修正前於實拍原片直接執行的開發基線；不是獨立盲測。",
+  "base_revision": "5bd01a1",
+  "independent_accuracy_status": "NOT_VALIDATED",
+  "videos": [
+    {
+      "source": "11秒.mov",
+      "sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+      "elapsed_seconds": 16.52,
+      "detections": [
+        {
+          "sequence_no": 1,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 2273,
+            "takeaway": 2740,
+            "backswing": 3073,
+            "top": 3473,
+            "downswing": 3640,
+            "impact_estimated": 3807,
+            "follow_through": 4273,
+            "finish": 6473
+          },
+          "overall_nullable": 80.2,
+          "score_version": "score-v2.1"
+        }
+      ],
+      "coach": {
+        "provider": "none",
+        "model": "rule-coach-v1",
+        "llm_enabled": false,
+        "notice": "進階 AI 教練尚未設定（目前顯示內建規則式證據分析，無需外部 API Key）。",
+        "summary": "本場次共分析 1 記有效揮桿。系統已依各球實際時間碼標記優先改善項目與下一場練習課表。",
+        "observations": [
+          {
+            "title": "軀幹前傾穩定（場次平均 100.0 分）",
+            "detail": "比較準備姿勢 (Address) 與疑似擊球瞬間之 2D 軀幹前傾角度差 Δ=0.32°；Δ ≤ 2.0° 得 100 分，超過則隨起身/下沉幅度線性扣分。",
+            "segment_id": "sample-1",
+            "time_ms": 3807,
+            "metric_key": "spine_tilt_delta_deg",
+            "metric_value": 0.32,
+            "confidence": 1.0
+          },
+          {
+            "title": "頭部相對位移（場次平均 40.9 分）",
+            "detail": "計算準備至擊球期間頭部相對於軀幹長度之最大 2D 位移比 r=0.175；r ≤ 0.05 得 100 分，位移過大（抬頭或晃動）大幅扣分。",
+            "segment_id": "sample-1",
+            "time_ms": 3807,
+            "metric_key": "head_displacement_ratio",
+            "metric_value": 0.1752,
+            "confidence": 0.998
+          },
+          {
+            "title": "手部 2D 路徑重複性（場次平均 100.0 分）",
+            "detail": "評估單球上下桿手腕 2D 平面間隙 gap=0.016；gap ≤ 0.05 得 100 分（單球路徑穩定度，未結合多球重複性）。",
+            "segment_id": "sample-1",
+            "time_ms": 3807,
+            "metric_key": "hand_path_deviation_ratio",
+            "metric_value": 0.0163,
+            "confidence": 0.997
+          },
+          {
+            "title": "上下桿節奏一致性（場次平均 64.7 分）",
+            "detail": "依上桿時間與下桿時間比值 ratio=2.19:1 與基準 3.0:1 之差距計算；差距 ≤ 0.25 得 100 分，節奏嚴重紊亂大幅扣分。",
+            "segment_id": "sample-1",
+            "time_ms": 3807,
+            "metric_key": "backswing_downswing_ratio",
+            "metric_value": 2.19,
+            "confidence": 0.799
+          }
+        ],
+        "priority_fixes": [
+          {
+            "focus_area": "減少準備至擊球期間之頭部高度起伏（參考第 #1 球 @ 3807ms）",
+            "action_cue": "以胸椎旋轉帶動上桿，保持視線與頸部軸心高度穩定",
+            "drill_steps": "採用 7 號鐵桿 70% 力道揮桿，專注於上桿頂點至擊球瞬間雙眼高度不大幅上下移動。",
+            "target_metric": "head_displacement_ratio <= 0.10"
+          },
+          {
+            "focus_area": "穩定上下桿節奏比（參考第 #1 球 @ 3807ms）",
+            "action_cue": "建立約 3:1 的上桿與下桿時間比例，避免上桿過急或頂點急促下砸",
+            "drill_steps": "使用默數節拍法（上桿默數 1-2-3 到頂點，下桿數 1 通過擊球區），連續執行 5 次空揮與 5 次實擊對照。",
+            "target_metric": "backswing_downswing_ratio 介於 2.7 ~ 3.3"
+          }
+        ],
+        "uncertainties": [
+          "2D 後方（DTL）單視角影像無法量測真實球飛行距離、球速、桿頭速度、桿面角與甜蜜點接觸品質。",
+          "疑似擊球時間（impact_estimated_ms）由手腕最低點與運動峰值推算，不等同雷達實測觸球。"
+        ]
+      }
+    },
+    {
+      "source": "2分鐘.mov",
+      "sha256": "4993a3b695ad96a261795d52673e46de81ed19c7d079dff86d6fc60a7d34f0c9",
+      "elapsed_seconds": 139.5,
+      "detections": [
+        {
+          "sequence_no": 1,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 9405,
+            "takeaway": 9938,
+            "backswing": 10272,
+            "top": 10522,
+            "downswing": 10713,
+            "impact_estimated": 10905,
+            "follow_through": 11340,
+            "finish": 13473
+          },
+          "overall_nullable": 53.0,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 2,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 23808,
+            "takeaway": 24742,
+            "backswing": 24942,
+            "top": 25260,
+            "downswing": 25426,
+            "impact_estimated": 25593,
+            "follow_through": 25943,
+            "finish": 26610
+          },
+          "overall_nullable": 67.2,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 3,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 37145,
+            "takeaway": 37612,
+            "backswing": 37812,
+            "top": 38095,
+            "downswing": 38253,
+            "impact_estimated": 38412,
+            "follow_through": 38745,
+            "finish": 40480
+          },
+          "overall_nullable": 56.8,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 4,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 50415,
+            "takeaway": 51082,
+            "backswing": 51282,
+            "top": 51648,
+            "downswing": 51773,
+            "impact_estimated": 51898,
+            "follow_through": 52215,
+            "finish": 53017
+          },
+          "overall_nullable": 67.4,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 5,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 65352,
+            "takeaway": 65818,
+            "backswing": 66085,
+            "top": 66335,
+            "downswing": 66510,
+            "impact_estimated": 66685,
+            "follow_through": 67087,
+            "finish": 68420
+          },
+          "overall_nullable": 55.2,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 6,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 83357,
+            "takeaway": 83823,
+            "backswing": 84023,
+            "top": 84207,
+            "downswing": 84440,
+            "impact_estimated": 84673,
+            "follow_through": 85023,
+            "finish": 86557
+          },
+          "overall_nullable": 48.8,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 7,
+          "label": "valid_swing",
+          "confidence": 0.998,
+          "review_flags": [],
+          "events": {
+            "address": 104228,
+            "takeaway": 104495,
+            "backswing": 104762,
+            "top": 105028,
+            "downswing": 105203,
+            "impact_estimated": 105378,
+            "follow_through": 105695,
+            "finish": 106428
+          },
+          "overall_nullable": 58.9,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 8,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [
+            "ambient_audio_rejected"
+          ],
+          "events": {
+            "address": 109697,
+            "takeaway": 110297,
+            "backswing": 110563,
+            "top": 110797,
+            "downswing": 110980,
+            "impact_estimated": 111163,
+            "follow_through": 111497,
+            "finish": 112097
+          },
+          "overall_nullable": 57.0,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 9,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [],
+          "events": {
+            "address": 113430,
+            "takeaway": 114163,
+            "backswing": 114430,
+            "top": 114630,
+            "downswing": 114830,
+            "impact_estimated": 115030,
+            "follow_through": 115430,
+            "finish": 115898
+          },
+          "overall_nullable": 68.2,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 10,
+          "label": "valid_swing",
+          "confidence": 0.998,
+          "review_flags": [
+            "audio_kinematic_conflict"
+          ],
+          "events": {
+            "address": 119165,
+            "takeaway": 119765,
+            "backswing": 120165,
+            "top": 120632,
+            "downswing": 120782,
+            "impact_estimated": 120932,
+            "follow_through": 121232,
+            "finish": 121765
+          },
+          "overall_nullable": 69.5,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 11,
+          "label": "valid_swing",
+          "confidence": 0.999,
+          "review_flags": [
+            "audio_kinematic_conflict"
+          ],
+          "events": {
+            "address": 124167,
+            "takeaway": 124433,
+            "backswing": 124833,
+            "top": 125133,
+            "downswing": 125308,
+            "impact_estimated": 125483,
+            "follow_through": 125833,
+            "finish": 126433
+          },
+          "overall_nullable": 50.5,
+          "score_version": "score-v2.1"
+        },
+        {
+          "sequence_no": 12,
+          "label": "valid_swing",
+          "confidence": 0.998,
+          "review_flags": [],
+          "events": {
+            "address": 135102,
+            "takeaway": 135835,
+            "backswing": 136035,
+            "top": 136335,
+            "downswing": 136527,
+            "impact_estimated": 136720,
+            "follow_through": 137103,
+            "finish": 137903
+          },
+          "overall_nullable": 61.7,
+          "score_version": "score-v2.1"
+        }
+      ],
+      "coach": {
+        "provider": "none",
+        "model": "rule-coach-v1",
+        "llm_enabled": false,
+        "notice": "進階 AI 教練尚未設定（目前顯示內建規則式證據分析，無需外部 API Key）。",
+        "summary": "本場次共分析 12 記有效揮桿。系統已依各球實際時間碼標記優先改善項目與下一場練習課表。",
+        "observations": [
+          {
+            "title": "軀幹前傾穩定（場次平均 78.5 分）",
+            "detail": "比較準備姿勢 (Address) 與疑似擊球瞬間之 2D 軀幹前傾角度差 Δ=10.24°；Δ ≤ 2.0° 得 100 分，超過則隨起身/下沉幅度線性扣分。",
+            "segment_id": "sample-11",
+            "time_ms": 125483,
+            "metric_key": "spine_tilt_delta_deg",
+            "metric_value": 10.24,
+            "confidence": 1.0
+          },
+          {
+            "title": "頭部相對位移（場次平均 43.9 分）",
+            "detail": "計算準備至擊球期間頭部相對於軀幹長度之最大 2D 位移比 r=0.260；r ≤ 0.05 得 100 分，位移過大（抬頭或晃動）大幅扣分。",
+            "segment_id": "sample-5",
+            "time_ms": 66685,
+            "metric_key": "head_displacement_ratio",
+            "metric_value": 0.26,
+            "confidence": 0.998
+          },
+          {
+            "title": "手部 2D 路徑重複性（場次平均 64.6 分）",
+            "detail": "融合單球上下桿手部平面差距 d=0.122（佔 60%）與同場多球重複性偏差 r=0.435（佔 40%）；僅衡量手部 2D 投影軌跡，不代表真實桿頭路徑。",
+            "segment_id": "sample-10",
+            "time_ms": 120932,
+            "metric_key": "hand_path_deviation_ratio",
+            "metric_value": 0.1221,
+            "confidence": 0.992
+          },
+          {
+            "title": "上下桿節奏一致性（場次平均 32.9 分）",
+            "detail": "依上桿時間與下桿時間比值 ratio=0.82:1 與基準 3.0:1 之差距計算；差距 ≤ 0.25 得 100 分，節奏嚴重紊亂大幅扣分。",
+            "segment_id": "sample-6",
+            "time_ms": 84673,
+            "metric_key": "backswing_downswing_ratio",
+            "metric_value": 0.82,
+            "confidence": 0.849
+          }
+        ],
+        "priority_fixes": [
+          {
+            "focus_area": "穩定上下桿節奏比（參考第 #6 球 @ 84673ms）",
+            "action_cue": "建立約 3:1 的上桿與下桿時間比例，避免上桿過急或頂點急促下砸",
+            "drill_steps": "使用默數節拍法（上桿默數 1-2-3 到頂點，下桿數 1 通過擊球區），連續執行 5 次空揮與 5 次實擊對照。",
+            "target_metric": "backswing_downswing_ratio 介於 2.7 ~ 3.3"
+          },
+          {
+            "focus_area": "減少準備至擊球期間之頭部高度起伏（參考第 #5 球 @ 66685ms）",
+            "action_cue": "以胸椎旋轉帶動上桿，保持視線與頸部軸心高度穩定",
+            "drill_steps": "採用 7 號鐵桿 70% 力道揮桿，專注於上桿頂點至擊球瞬間雙眼高度不大幅上下移動。",
+            "target_metric": "head_displacement_ratio <= 0.10"
+          }
+        ],
+        "uncertainties": [
+          "2D 後方（DTL）單視角影像無法量測真實球飛行距離、球速、桿頭速度、桿面角與甜蜜點接觸品質。",
+          "疑似擊球時間（impact_estimated_ms）由手腕最低點與運動峰值推算，不等同雷達實測觸球。"
+        ]
+      }
+    }
+  ]
+}
