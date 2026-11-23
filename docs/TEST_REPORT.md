@@ -1,5 +1,21 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## 產品、模型與復盤盤查（2026-11-23）
+
+基準 `22c1ec5`。本輪判定涵蓋既有版本與受控反例；下列產品缺陷待實作修正。[實際數值](reports/product_audit_20261123.json) · [優先順序與驗收條件](PRODUCT_REVIEW_20261123.md)
+
+| 驗證 | 方法及結果 |
+| --- | --- |
+| 正常入口 / PASS | 一般球友登入正式建置的 Next.js，在 Chrome 表單上傳 `2分鐘.mov`，送往本機 FastAPI、SQLite、Local Storage 與 inline Worker。MediaPipe Lite、`LLM_PROVIDER=none`。完成 14 段中的 12 個完整揮桿，教練採 10 球；12 個開發標註配對，Top MAE 87.7 ms，推估擊球 MAE 23.7 ms。 |
+| 前端與動作證據一致性 / FAIL | 實拍第 3 段為待確認候選，API 總分 null、差異 0 筆，DOM 顯示分項高於 85 與 92% 信心。場次固定 PGA 85 分，並把 −8.8 分描述為疲勞。報告區內可操作的證據連結或按鈕共 0 個。[單球卡截圖](reports/audit_20261123_candidate_card.png) |
+| 模型與規則反例 / FAIL | 受控影格只留 Address 幀的鼻點，量測仍回位移 0、信心 0.90、頭部分數 100。兩組各三球節奏固定，2:1 得 52.8 並給課表，3:1 得 100 且無課表。 |
+| 資料流程 / FAIL | 資料庫副本以 PATCH 改標空揮仍回 67.7；指定只重算含 14 段的場次，另一場也多出一筆分數。瀏覽器點精選匯出時攔截請求，本場選到第 1、2、3 段，含待確認候選；本輪未執行該匯出。 |
+| 響應式版面、異常狀態 / FAIL | Chrome 390 × 844 與 1440 × 900 查核。手機導覽高 133 px，完成頁超出右緣約 47 px，下一組建議頂端 y=8131。可選 Face-On 但提交 400。模擬報告 503 後報告區消失且無錯誤提示。Impeccable 靜態掃描 1 則色彩警示，檢視其套用的 file selector 後列為誤報。[導覽截圖](reports/audit_20261123_mobile_nav.png) |
+| 查詢與流量 / 基線 | 同一帳號及 14 段資料，SQLAlchemy before_cursor_execute 計 SELECT，透過 ASGI 依序各送一次場次詳情／逐球清單／報告，為 17／73／91。後兩個 HTTP 回應 body 未壓縮為 254,480／332,988 bytes。 |
+| 指定回歸 / PASS | Python 先初始化隔離 SQLite schema，再執行 `pytest -q tests/test_coach_evidence_quality.py tests/test_r3_verifiable_scoring.py tests/test_quantitative_posture_comparison.py`，48 passed。首次直接用預設 PostgreSQL 未連線，空 SQLite 未建表的兩個 API 案例也無法啟動；完成建表後全數重跑。前端 `npm test` 12 passed、`npm run lint` 型別檢查通過，等同專案目錄結構的隔離副本 `next build` 通過後啟動實測。 |
+
+本輪未執行全套 Docker／PostgreSQL／Redis 回歸；開發片結果不可外推獨立準確度。iPhone Safari、VoiceOver、10–30 分鐘實拍及真人教學成效仍為 `NOT_VALIDATED`。
+
 ## 教練用途與偵測證據修正（2026-11-20）
 
 基準 `5bd01a1`，migration head `0009_proxy_frame_map`。全程核心驗證為 `LLM_PROVIDER=none`；LLM Adapter 僅測 Mock 契約。未宣稱本輪執行真人教練成效研究。詳見 [教練評測報告](COACH_AND_DETECTION_REVIEW.md)。
