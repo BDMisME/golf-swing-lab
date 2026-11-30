@@ -41,7 +41,7 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-emerald-900/60 bg-[#0c1318]/95 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-y-1 px-4 py-2 sm:py-3">
         <Link href="/" className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 font-bold text-white shadow">
             G
@@ -51,12 +51,12 @@ export function Navbar() {
               Golf Swing Lab
             </div>
             <div className="text-[11px] text-emerald-400">
-              2D DTL 高爾夫練習場自動切球與動作實驗室
+              後方視角揮桿復盤
             </div>
           </div>
         </Link>
 
-        <nav className="flex items-center gap-2 sm:gap-4">
+        <nav className="flex w-full flex-wrap items-center gap-1 whitespace-nowrap sm:w-auto sm:gap-4">
           {navItems.map((item) => {
             const active =
               item.href === "/"
@@ -66,7 +66,7 @@ export function Navbar() {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium transition ${
+                className={`rounded-lg px-2 py-2 text-xs sm:px-3 sm:text-sm font-medium transition ${
                   active
                     ? "bg-emerald-600/20 text-emerald-300 border border-emerald-500/40"
                     : "text-gray-300 hover:bg-white/5 hover:text-white"

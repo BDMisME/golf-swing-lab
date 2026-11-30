@@ -35,3 +35,12 @@ it("只有轉碼有記錄的代理影格可傳入原片編修", async () => {
   expect(originalPtsAt(proxy, 0.039)).toBe(480_000);
   expect(originalPtsAt(timeline, 0.039)).toBe(139_000);
 });
+
+it("以原片的觀測 PTS 定位建議，包括時間零與非等距的影格", async () => {
+  const { evidenceFrameTime } = await import("../media-clock");
+  expect(evidenceFrameTime(timeline, 0)).toBe(0);
+  expect(evidenceFrameTime(timeline, 16)).toBe(0.016667);
+  expect(evidenceFrameTime(timeline, 40)).toBe(0.039);
+  expect(evidenceFrameTime({ ...timeline, source: "proxy" }, 16)).toBeNull();
+  expect(evidenceFrameTime({ ...timeline, frame_pts_us: [] }, 16)).toBeNull();
+});

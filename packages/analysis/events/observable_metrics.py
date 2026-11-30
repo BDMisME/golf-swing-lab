@@ -109,18 +109,17 @@ def compute_observable_metrics(
         torso_len = math.hypot((sh[0] - hp[0]) * aspect, sh[1] - hp[1]) if (sh and hp) else 0.0
         addr_nose = _get_lm_xyv(f_addr.landmarks.get("nose"))
         if addr_nose and sh and hp and torso_len > 1e-4 and min(sh[2], hp[2], addr_nose[2]) >= 0.50:
-            max_disp = 0.0
-            vis_vals = [addr_nose[2]]
-            for fr in frames:
-                if f_addr.time_ms <= fr.time_ms <= f_imp.time_ms and "nose" in fr.landmarks:
-                    n_lm = _get_lm_xyv(fr.landmarks.get("nose"))
-                    if n_lm and n_lm[2] >= 0.50:
-                        d = math.hypot((n_lm[0] - addr_nose[0]) * aspect, n_lm[1] - addr_nose[1]) / torso_len
-                        max_disp = max(max_disp, d)
-                        vis_vals.append(n_lm[2])
-            if len(vis_vals) >= 2 and min(vis_vals) >= 0.50:
-                head_ratio = round(max_disp, 4)
-                head_conf = round(min(sh[2], hp[2], float(np.mean(vis_vals))), 3)
+            # 精修端點可能也在一般取樣中。依原片時間去重，兩端都需要可見。
+            window = {f.time_ms: f for f in frames if f_addr.time_ms <= f.time_ms <= f_imp.time_ms}
+            window.update({f_addr.time_ms: f_addr, f_imp.time_ms: f_imp})
+            visible = [(t, point) for t, fr in sorted(window.items())
+                       if (point := _get_lm_xyv(fr.landmarks.get("nose"))) and point[2] >= 0.50]
+            if (len(visible) >= 3 and visible[0][0] == f_addr.time_ms and visible[-1][0] == f_imp.time_ms
+                    and len(visible) >= 0.7 * len(window)
+                    and all(b[0] - a[0] <= 250 for a, b in zip(visible, visible[1:], strict=False))):
+                head_ratio = round(max(math.hypot((point[0] - addr_nose[0]) * aspect,
+                                                  point[1] - addr_nose[1]) for _, point in visible) / torso_len, 4)
+                head_conf = round(min(sh[2], hp[2], float(np.mean([point[2] for _, point in visible]))), 3)
 
     metrics.append(
         {

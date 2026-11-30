@@ -7,6 +7,7 @@
 4. 人工標籤校正與即時分數重算
 """
 
+from packages.analysis.tempo import TempoSample
 from packages.analysis.scoring.engine import (
     compute_swing_score,
     rank_session_swings,
@@ -36,7 +37,7 @@ def test_coverage_gate_full_and_transparency():
         {"metric_key": "finish_hold_ms", "value": 1200.0, "confidence": 0.90},
         {"metric_key": "finish_sway_ratio", "value": 0.03, "confidence": 0.90},
     ]
-    res = compute_swing_score(metrics=full_metrics, min_coverage_gate=0.70)
+    res = compute_swing_score(metrics=full_metrics, min_coverage_gate=0.70, tempo_sample=TempoSample.from_ratios([2.9, 3, 3.1]))
     assert res.overall_nullable is not None
     assert res.coverage == 1.0, "完整覆蓋率應為 100%"
     assert 80 <= res.overall_nullable <= 100, f"得分應在優質區間: {res.overall_nullable}"

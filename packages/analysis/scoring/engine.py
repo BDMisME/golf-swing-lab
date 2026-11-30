@@ -1,8 +1,11 @@
+import hashlib
 import math
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+from packages.analysis.tempo import TempoSample, measured_tempo
 
 DEFAULT_WEIGHTS: dict[str, float] = {
     "spine_tilt_stability": 25.0,
@@ -33,13 +36,14 @@ def compute_swing_score(
     metrics: list[dict[str, Any]],
     quality_metadata: dict[str, Any] | None = None,
     weights: dict[str, float] | None = None,
-    score_version: str = "score-v2.2",
+    score_version: str = "score-v2.3",
     min_confidence: float = 0.50,
     min_coverage_gate: float = 0.70,
     label: str = "valid_swing",
+    tempo_sample: TempoSample | None = None,
 ) -> ScoreComputeResult:
     """
-    計算可解釋、確定性 (deterministic) 之內部 2D DTL 動作指標分數 (score-v2.2)。
+    計算可解釋、確定性 (deterministic) 之內部 2D DTL 動作指標分數 (score-v2.3)。
     嚴格遵循最高誠信原則：
     1. 動作分類硬門檻 (Classification Gate)：非 valid_swing (如走路、空揮、放球) 嚴禁給分 (overall_nullable=None)。
     2. 使用可追溯的內部參考曲線；與參考值的偏差不等於身體成因或觸球品質。
@@ -52,6 +56,11 @@ def compute_swing_score(
                 active_weights[k] = float(v)
 
     total_weight = sum(active_weights.values()) or 100.0
+    if weights:
+        proportions = [round(active_weights[key] / total_weight, 8) for key in DEFAULT_WEIGHTS]
+        if proportions != [value / 100 for value in DEFAULT_WEIGHTS.values()]:
+            fingerprint = hashlib.sha256(str(proportions).encode()).hexdigest()[:8]
+            score_version = f"{score_version}-{fingerprint}"
     q_meta = quality_metadata or {}
 
     # 1. 動作分類硬門檻：走路、空揮、放球或未分類動作絕對不可給予揮桿動作評分
@@ -251,14 +260,10 @@ def compute_swing_score(
 
     # 4. 上下桿節奏一致性 (tempo_consistency, 20%)
     m_tempo = m_map.get("backswing_downswing_ratio")
-    if (
-        m_tempo
-        and m_tempo.get("value") is not None
-        and float(m_tempo.get("confidence", 0.0)) >= min_confidence
-    ):
-        ratio = float(m_tempo["value"])
+    ratio = measured_tempo(m_tempo["value"], m_tempo["confidence"]) if m_tempo else None
+    if ratio is not None and m_tempo and m_tempo["confidence"] >= min_confidence and tempo_sample and tempo_sample.median is not None:
         c_tempo = float(m_tempo["confidence"])
-        err = abs(ratio - 3.0)
+        err = abs(ratio - tempo_sample.median)
         if err <= 0.25:
             s_tempo = 100.0
         else:
@@ -270,10 +275,12 @@ def compute_swing_score(
             "raw_value": round(ratio, 2),
             "unit": "ratio",
             "confidence": round(c_tempo, 3),
-            "formula": "clip(100 - max(0, |ratio - 3.0| - 0.25) / 1.35 * 85, 15, 100)",
+            "baseline_ratio": tempo_sample.median,
+            "baseline_count": tempo_sample.count,
+            "formula": "clip(100 - max(0, |ratio - baseline_ratio| - 0.25) / 1.35 * 85, 15, 100)",
             "how_calculated": (
-                f"依上桿時間與下桿時間比值 ratio={ratio:.2f}:1 與基準 3.0:1 之差距計算；"
-                "差距 ≤ 0.25 得 100 分。3:1 為產品內部參考，比例差異需配合個人節奏復查。"
+                f"依上桿時間與下桿時間比值 ratio={ratio:.2f}:1 與本人同球桿 {tempo_sample.count} 球中位數 {tempo_sample.median:.2f}:1 的差距計算。"
+                "差距 ≤ 0.25 得 100 分；請配合原片觀察節奏變化。"
             ),
         }
     else:
@@ -281,11 +288,11 @@ def compute_swing_score(
             "label": "上下桿節奏一致性",
             "score": None,
             "weight": active_weights["tempo_consistency"],
-            "raw_value": None,
+            "raw_value": ratio,
             "unit": "ratio",
-            "confidence": 0.0,
-            "formula": "N/A (階段事件不完整)",
-            "how_calculated": "無法可靠定位 Takeaway、Top 或疑似擊球時間點，不予計分。",
+            "confidence": m_tempo["confidence"] if ratio is not None and m_tempo else 0.0,
+            "formula": "需要可靠的本球時間比與至少三球個人樣本",
+            "how_calculated": "請確認換向與推估擊球時間，並累積至少三球同球桿的可靠時間比。",
         }
 
     # 5. 收桿姿勢穩定 (finish_balance, 20%)
@@ -517,7 +524,7 @@ def rank_session_swings(
         is_subpar = score is not None and score < 50.0
         prefix = "（本場相對最佳）" if is_subpar else ""
         if ratio is not None:
-            return f"{prefix}上下桿時間比 {ratio:.2f}:1（內部參考 3.0:1），節奏得分 {score if score is not None else 'N/A'} 分"
+            return f"{prefix}上下桿時間比 {ratio:.2f}:1，節奏得分 {score if score is not None else 'N/A'} 分"
         return f"{prefix}揮桿節奏得分 {score if score is not None else 'N/A'} 分"
 
     def _finish_reason(s: dict[str, Any], score: float | None) -> str:

@@ -17,6 +17,8 @@ export interface PracticeSession {
   video_count: number;
   swing_count: number;
   average_overall_score: number | null;
+  score_versions?: string[];
+  needs_review_count?: number;
   best_swing_id: string | null;
   created_at: string;
 }
@@ -197,13 +199,13 @@ export async function apiFetch<T = any>(
   return res.json() as Promise<T>;
 }
 
-export function formatMsToTimestamp(ms: number): string {
+export function formatMsToTimestamp(ms: number, precision: 1 | 3 = 1): string {
   const safeMs = Math.max(0, Math.round(ms));
   const totalSec = Math.floor(safeMs / 1000);
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  const tenths = Math.floor((safeMs % 1000) / 100);
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+  const fraction = String(safeMs % 1000).padStart(3, "0").slice(0, precision);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${fraction}`;
 }
 
 export function computeChunkPlan(

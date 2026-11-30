@@ -2,6 +2,7 @@ import hashlib
 import json
 import tempfile
 import uuid
+from dataclasses import asdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -14,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from redis import Redis
 from sqlalchemy import desc, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from apps.api.auth import (
     APIError,
@@ -60,6 +61,8 @@ from apps.api.schemas import (
     UpdateSettingsRequest,
 )
 from apps.api.services.jobs import dispatch_job, stage_dispatch
+from apps.api.services.personal_tempo import club_tempo_ratios, lock_tempo_session, refresh_session_tempo, rescore_segment, scoring_tempo_sample
+from packages.analysis.tempo import TempoSample
 from apps.api.services.media import stream_media
 from apps.api.services.media_retention import export_expiry, require_unexpired, seconds_until_expiry, visible_export_state
 from apps.api.services.session_deletion import collect_session_artifacts, remove_session_artifacts
@@ -236,6 +239,11 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
 # ============================================================================
 
 
+def _segment_eligible(seg: SwingSegment, quality: dict[str, Any] | None) -> bool:
+    return coaching_eligible({"label": seg.label, "review_status": seg.review_status,
+                              "review_flags": seg.review_flags_json, "quality_metadata": quality})
+
+
 def _serialize_session(db: Session, sess: PracticeSession) -> dict[str, Any]:
     videos = db.scalars(
         select(Video).where(Video.session_id == sess.id).order_by(Video.created_at.asc())
@@ -246,23 +254,28 @@ def _serialize_session(db: Session, sess: PracticeSession) -> dict[str, Any]:
         segments = list(
             db.scalars(
                 select(SwingSegment)
+                .options(selectinload(SwingSegment.pose_artifact))
                 .where(SwingSegment.video_id.in_(video_ids))
                 .order_by(SwingSegment.start_ms.asc())
             ).all()
         )
     valid_segments = [s for s in segments if s.label == "valid_swing" and s.review_status != "rejected"]
+    eligible_ids = [seg.id for seg in valid_segments
+                    if _segment_eligible(seg, seg.pose_artifact.quality_metadata if seg.pose_artifact else {})]
     scores: list[float] = []
-    for seg in valid_segments:
-        sc = db.scalar(
-            select(SwingScore)
-            .where(SwingScore.segment_id == seg.id)
-            .order_by(desc(SwingScore.computed_at))
-        )
-        if sc and sc.overall_nullable is not None:
-            scores.append(float(sc.overall_nullable))
-
-    avg_score = round(sum(scores) / len(scores), 1) if scores else None
-    best_score = round(max(scores), 1) if scores else None
+    versions: set[str] = set()
+    seen: set[str] = set()
+    if eligible_ids:
+        for score in db.scalars(select(SwingScore).where(SwingScore.segment_id.in_(eligible_ids))
+                                .order_by(desc(SwingScore.computed_at), desc(SwingScore.id))):
+            if score.segment_id in seen:
+                continue
+            seen.add(score.segment_id)
+            if score.overall_nullable is not None and score.coverage >= 0.70:
+                scores.append(score.overall_nullable)
+                versions.add(score.score_version)
+    avg_score = round(sum(scores) / len(scores), 1) if scores and len(versions) == 1 else None
+    best_score = max(scores) if scores and len(versions) == 1 else None
     needs_review_count = sum(1 for s in segments if s.review_status == "needs_review")
 
     video_items: list[dict[str, Any]] = []
@@ -321,6 +334,7 @@ def _serialize_session(db: Session, sess: PracticeSession) -> dict[str, Any]:
         "average_score": avg_score,
         "average_overall_score": avg_score,
         "best_score": best_score,
+        "score_versions": sorted(versions),
         "videos": video_items,
     }
 
@@ -793,7 +807,7 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
     score = db.scalar(
         select(SwingScore)
         .where(SwingScore.segment_id == seg.id)
-        .order_by(desc(SwingScore.computed_at))
+        .order_by(desc(SwingScore.computed_at), desc(SwingScore.id))
     )
     artifact = db.scalar(select(PoseArtifact).where(PoseArtifact.segment_id == seg.id))
     feedbacks = db.scalars(
@@ -817,14 +831,10 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
 
     cov_val = score.coverage if score else 0.0
     q_meta = (artifact.quality_metadata if artifact and artifact.quality_metadata else {}) or {}
-    r_flags = seg.review_flags_json or []
-    is_unreliable = bool(
-        q_meta.get("unreliable_for_ranking", False)
-        or q_meta.get("is_ambiguous", False)
-        or "candidate_ambiguous" in r_flags
-        or "timing_anomaly" in r_flags
-        or seg.review_status == "needs_review"
-    )
+    is_unreliable = not _segment_eligible(seg, q_meta)
+    if is_unreliable:
+        score = None
+        cov_val = 0.0
     base: dict[str, Any] = {
         "id": seg.id,
         "video_id": seg.video_id,
@@ -857,12 +867,12 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
         "top_time_ms": event_map.get("top"),
         "impact_time_ms": event_map.get("impact_estimated"),
         "finish_time_ms": event_map.get("finish"),
-        "overall_score": score.overall_nullable if score and not is_unreliable else None,
+        "overall_score": score.overall_nullable if score and score.coverage >= 0.70 else None,
         "ig_visual_score": score.ig_visual_score if score else None,
         "partial_score": score.partial_score if score else True,
         "coverage": cov_val,
         "coverage_ratio": cov_val,
-        "score_version": score.score_version if score else "score-v1",
+        "score_version": score.score_version if score else "",
         "score_explanation": "事件或影像品質待確認，請先核對關鍵影格。" if is_unreliable else (score.explanation if score else ""),
         "subscores": score.subscores_json if score else {},
         "ball_trajectory": (
@@ -990,69 +1000,83 @@ def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) ->
         except Exception:
             cand = None
 
-        if cand:
-            for old_ev in list(seg.events):
-                db.delete(old_ev)
-            for old_m in list(seg.metrics):
-                db.delete(old_m)
-            for old_sc in list(seg.scores):
-                db.delete(old_sc)
+        if cand is None:
+            # Keep the manual window, but old observations no longer describe its boundaries.
+            for record in [*seg.events, *seg.metrics, *seg.scores]:
+                db.delete(record)
             if seg.pose_artifact:
                 db.delete(seg.pose_artifact)
-            db.flush()
+            seg.review_status = "needs_review"
+            seg.confidence = 0.0
+            return
 
-            for ev in cand.events:
-                db.add(
-                    SwingEvent(
-                        segment_id=seg.id,
-                        event_name=ev.event_name,
-                        time_ms=ev.time_ms,
-                        confidence=ev.confidence,
-                        detection_source="manual_calibrated",
-                        model_version=ev.model_version,
-                        rationale=ev.rationale,
-                    )
-                )
-            for m in cand.metrics:
-                db.add(
-                    SwingMetric(
-                        segment_id=seg.id,
-                        metric_key=m["metric_key"],
-                        value=m["value"],
-                        unit=m["unit"],
-                        confidence=m["confidence"],
-                        source=m["source"],
-                        observability=m["observability"],
-                    )
-                )
+        seg.confidence = cand.confidence
+        seg.review_flags_json = cand.review_flags
+        if cand.review_status == "needs_review":
+            seg.review_status = "needs_review"
+        for old_ev in list(seg.events):
+            db.delete(old_ev)
+        for old_m in list(seg.metrics):
+            db.delete(old_m)
+        for old_sc in list(seg.scores):
+            db.delete(old_sc)
+        if seg.pose_artifact:
+            db.delete(seg.pose_artifact)
+        db.flush()
+
+        for ev in cand.events:
             db.add(
-                PoseArtifact(
+                SwingEvent(
                     segment_id=seg.id,
-                    storage_key=None,
-                    quality_metadata=cand.quality_metadata,
-                    keyframes_json=cand.keyframes,
+                    event_name=ev.event_name,
+                    time_ms=ev.time_ms,
+                    confidence=ev.confidence,
+                    detection_source="manual_calibrated",
+                    model_version=ev.model_version,
+                    rationale=ev.rationale,
                 )
             )
-            score_res = compute_swing_score(
-                metrics=cand.metrics,
+        for m in cand.metrics:
+            db.add(
+                SwingMetric(
+                    segment_id=seg.id,
+                    metric_key=m["metric_key"],
+                    value=m["value"],
+                    unit=m["unit"],
+                    confidence=m["confidence"],
+                    source=m["source"],
+                    observability=m["observability"],
+                )
+            )
+        db.add(
+            PoseArtifact(
+                segment_id=seg.id,
+                storage_key=None,
                 quality_metadata=cand.quality_metadata,
-                weights=custom_weights,
-                score_version=s.scoring_version,
-                label=seg.label,
+                keyframes_json=cand.keyframes,
             )
-            db.add(
-                SwingScore(
-                    segment_id=seg.id,
-                    score_version=score_res.score_version,
-                    overall_nullable=score_res.overall_nullable,
-                    ig_visual_score=score_res.ig_visual_score,
-                    partial_score=score_res.partial_score,
-                    subscores_json=score_res.subscores,
-                    coverage=score_res.coverage,
-                    confidence=score_res.confidence,
-                    explanation=score_res.explanation,
-                )
+        )
+        score_res = compute_swing_score(
+            metrics=cand.metrics,
+            quality_metadata=cand.quality_metadata,
+            weights=custom_weights,
+            score_version=s.scoring_version,
+            label=seg.label,
+            tempo_sample=scoring_tempo_sample(db, video, [cand], exclude_segment_id=seg.id),
+        )
+        db.add(
+            SwingScore(
+                segment_id=seg.id,
+                score_version=score_res.score_version,
+                overall_nullable=score_res.overall_nullable,
+                ig_visual_score=score_res.ig_visual_score,
+                partial_score=score_res.partial_score,
+                subscores_json=score_res.subscores,
+                coverage=score_res.coverage,
+                confidence=score_res.confidence,
+                explanation=score_res.explanation,
             )
+        )
 
 
 @app.post("/api/videos/{video_id}/swings", status_code=201)
@@ -1070,6 +1094,7 @@ def create_manual_swing(
     if payload.end_ms <= payload.start_ms:
         raise APIError(400, "INVALID_TIME_RANGE", "結束時間必須大於開始時間")
 
+    lock_tempo_session(db, video.session_id)
     existing_count = len(
         db.scalars(select(SwingSegment).where(SwingSegment.video_id == video.id)).all()
     )
@@ -1081,8 +1106,8 @@ def create_manual_swing(
         end_ms=payload.end_ms,
         label=payload.label,
         ball_strike_status=payload.ball_strike_status,
-        confidence=0.95,
-        review_status="confirmed",
+        confidence=0.0,
+        review_status="needs_review" if payload.label == "swing_candidate" else "confirmed",
         review_flags_json=[],
         version=get_settings().analysis_model_version,
         manual_override=True,
@@ -1092,6 +1117,7 @@ def create_manual_swing(
     db.flush()
 
     _reanalyze_segment_in_place(db, video, seg)
+    refresh_session_tempo(db, video)
     db.add(
         AnalysisFeedback(
             owner_id=current_user.id,
@@ -1242,6 +1268,7 @@ def patch_swing_segment(
         raise APIError(404, "SWING_NOT_FOUND", "找不到指定的揮桿片段")
     verify_owner(db, current_user, seg.owner_id, "swing_segment", seg.id)
 
+    lock_tempo_session(db, seg.video.session_id)
     before_state = {
         "start_ms": seg.start_ms,
         "end_ms": seg.end_ms,
@@ -1265,13 +1292,13 @@ def patch_swing_segment(
     if payload.label is not None:
         seg.label = payload.label
         if payload.label == "practice_swing" and payload.ball_strike_status is None:
-            seg.ball_strike_status = "no_ball"
+            seg.ball_strike_status = "strike_unknown"
     if payload.ball_strike_status is not None:
         seg.ball_strike_status = payload.ball_strike_status
     if payload.review_status is not None:
         seg.review_status = payload.review_status
-    else:
-        seg.review_status = "confirmed"
+    elif payload.label is not None and payload.label != before_state["label"]:
+        seg.review_status = "needs_review" if payload.label == "swing_candidate" else "confirmed"
     if payload.notes is not None:
         seg.notes = payload.notes
 
@@ -1280,6 +1307,9 @@ def patch_swing_segment(
     video = db.get(Video, seg.video_id)
     if boundaries_changed and video:
         _reanalyze_segment_in_place(db, video, seg)
+
+    if video and (boundaries_changed or seg.label != before_state["label"] or seg.review_status != before_state["review_status"]):
+        refresh_session_tempo(db, video)
 
     after_state = {
         "start_ms": seg.start_ms,
@@ -1326,7 +1356,10 @@ def delete_swing_segment(
             metadata_json={"start_ms": seg.start_ms, "end_ms": seg.end_ms},
         )
     )
+    video = seg.video
+    lock_tempo_session(db, video.session_id)
     db.delete(seg)
+    refresh_session_tempo(db, video)
     db.commit()
     return {"status": "deleted", "swing_id": swing_id}
 
@@ -1424,7 +1457,7 @@ async def get_session_report(
     scorable_swings = [s for s in serialized_swings if s["overall_score"] is not None and coaching_eligible(s)]
 
     overall_scores = [float(s["overall_score"]) for s in scorable_swings]
-    avg_overall = round(sum(overall_scores) / len(overall_scores), 1) if overall_scores else None
+    avg_overall = round(sum(overall_scores) / len(overall_scores), 1) if overall_scores and len({x["score_version"] for x in scorable_swings}) == 1 else None
 
     # 計算前半場 vs 後半場趨勢
     trend_delta: float | None = None
@@ -1443,7 +1476,7 @@ async def get_session_report(
             for s in scorable_swings
             if skey in s.get("subscores", {}) and s["subscores"][skey].get("score") is not None
         ]
-        subscore_averages[skey] = round(sum(vals) / len(vals), 1) if vals else None
+        subscore_averages[skey] = round(sum(vals) / len(vals), 1) if vals and len(score_versions) == 1 else None
 
     # 取得使用者手動精選與排除設定
     fav_rows = db.scalars(select(Favorite).where(Favorite.owner_id == current_user.id)).all()
@@ -1452,6 +1485,8 @@ async def get_session_report(
         for f in fav_rows
     ]
     rankings = rank_session_swings(serialized_swings, favorites=fav_dicts, top_k=5)
+
+    prior_ratios, current_ratios = club_tempo_ratios(db, sess)
 
     # AI / 規則式教練分析報告
     user_setting = db.scalar(select(UserSetting).where(UserSetting.owner_id == current_user.id))
@@ -1470,6 +1505,9 @@ async def get_session_report(
         "practice_swings": len(practice_swings),
         "scorable_ratio": round(len(scorable_swings) / max(1, len(valid_swings)), 3),
         "average_overall_score": avg_overall,
+        "personal_tempo": {"club": sess.club, "current": asdict(TempoSample.from_ratios(current_ratios)),
+                           "prior": asdict(TempoSample.from_ratios(prior_ratios))},
+        "score_versions": sorted(score_versions),
         "trend_delta": trend_delta,
         "trend_sample_count": len(scorable_swings),
         "trend_status": "available" if trend_delta is not None else "insufficient_comparable_swings",
@@ -1512,6 +1550,19 @@ async def get_session_report(
             _COACH_REPORT_CACHE.pop(next(iter(_COACH_REPORT_CACHE)))
         _COACH_REPORT_CACHE[cache_key] = coach_report_data
 
+    # Only persisted events from the caller's eligible swings can become playback links.
+    evidence_by_id = {s["id"]: s for s in serialized_swings if coaching_eligible(s)}
+    review_focus = None
+    links = [(d, d["focus_area"], d["action_cue"]) for d in coach_report_data["priority_fixes"]]
+    links.extend((o, o["title"], o["detail"]) for o in coach_report_data["observations"])
+    for item, title, cue in links:
+        swing = evidence_by_id.get(item.get("segment_id"))
+        if swing and any(e["time_ms"] == item.get("time_ms") and e["confidence"] >= 0.65
+                         and swing["start_ms"] <= e["time_ms"] <= swing["end_ms"] for e in swing["events"]):
+            review_focus = {"segment_id": swing["id"], "video_id": swing["video_id"],
+                            "sequence_no": swing["sequence_no"], "time_ms": item["time_ms"],
+                            "title": title, "cue": cue}
+            break
     return {
         "session": _serialize_session(db, sess),
         "summary": summary_dict,
@@ -1520,6 +1571,7 @@ async def get_session_report(
         "rankings": rankings,
         "favorites": fav_dicts,
         "coach_report": coach_report_data,
+        "review_focus": review_focus,
     }
 
 
@@ -1733,20 +1785,23 @@ def update_user_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if payload.recalculate_session_id:
+        target = db.get(PracticeSession, payload.recalculate_session_id)
+        if not target:
+            raise APIError(404, "SESSION_NOT_FOUND", "找不到指定的練習場次")
+        verify_owner(db, current_user, target.owner_id, "practice_session", target.id)
+
     st = db.scalar(select(UserSetting).where(UserSetting.owner_id == current_user.id))
     if not st:
         st = UserSetting(owner_id=current_user.id)
         db.add(st)
         db.flush()
 
-    st.default_club = payload.default_club
-    st.handedness = payload.handedness
+    for key in ("default_club", "handedness", "data_retention_days", "llm_provider",
+                "llm_base_url", "llm_model", "llm_consent_frames"):
+        if key in payload.model_fields_set:
+            setattr(st, key, getattr(payload, key))
     st.camera_angle = "DTL"
-    st.data_retention_days = payload.data_retention_days
-    st.llm_provider = payload.llm_provider
-    st.llm_base_url = payload.llm_base_url
-    st.llm_model = payload.llm_model
-    st.llm_consent_frames = payload.llm_consent_frames
     if payload.llm_api_key is not None and payload.llm_api_key.strip() != "":
         st.llm_api_key_secret = payload.llm_api_key.strip()
     if payload.score_weights is not None:
@@ -1756,47 +1811,22 @@ def update_user_settings(
                 merged_w[k] = float(v)
         st.score_weights_json = merged_w
 
-    # 若指定重算或是更新了權重，針對使用者既有揮桿重新計算分數（不覆蓋人工註記與時間碼）
+    # 儲存偏好及重算歷史評分為獨立操作。
     recalculated_count = 0
-    if payload.score_weights is not None or payload.recalculate_session_id:
-        segs = db.scalars(
-            select(SwingSegment).where(SwingSegment.owner_id == current_user.id)
-        ).all()
-        for seg in segs:
-            metrics = db.scalars(
-                select(SwingMetric).where(SwingMetric.segment_id == seg.id)
-            ).all()
-            art = db.scalar(select(PoseArtifact).where(PoseArtifact.segment_id == seg.id))
-            m_dicts = [
-                {
-                    "metric_key": m.metric_key,
-                    "value": m.value,
-                    "unit": m.unit,
-                    "confidence": m.confidence,
-                    "source": m.source,
-                    "observability": m.observability,
-                }
-                for m in metrics
-            ]
-            score_res = compute_swing_score(
-                metrics=m_dicts,
-                quality_metadata=art.quality_metadata if art else {},
-                weights=st.score_weights_json,
-                score_version=f"{get_settings().scoring_version}-calibrated",
-            )
-            db.add(
-                SwingScore(
-                    segment_id=seg.id,
-                    score_version=score_res.score_version,
-                    overall_nullable=score_res.overall_nullable,
-                    ig_visual_score=score_res.ig_visual_score,
-                    partial_score=score_res.partial_score,
-                    subscores_json=score_res.subscores,
-                    coverage=score_res.coverage,
-                    confidence=score_res.confidence,
-                    explanation=score_res.explanation,
-                )
-            )
+    if payload.recalculate_all or payload.recalculate_session_id:
+        targets = select(PracticeSession.id).where(PracticeSession.owner_id == current_user.id)
+        if payload.recalculate_session_id:
+            targets = targets.where(PracticeSession.id == payload.recalculate_session_id)
+        session_ids = db.scalars(targets.order_by(PracticeSession.id).with_for_update()).all()
+        query = select(SwingSegment).join(Video).where(Video.session_id.in_(session_ids))
+        samples: dict[str, TempoSample] = {}
+        for seg in db.scalars(query):
+            video = db.get(Video, seg.video_id)
+            if video is None:
+                continue
+            if video.session_id not in samples:
+                samples[video.session_id] = scoring_tempo_sample(db, video, [])
+            rescore_segment(db, seg, st.score_weights_json, samples[video.session_id])
             recalculated_count += 1
 
     db.commit()

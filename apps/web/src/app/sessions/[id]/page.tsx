@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import SessionScoreTrend from "@/components/SessionScoreTrend";
+import SessionReviewFocus, { evidenceHref } from "@/components/SessionReviewFocus";
 import SessionSwingComparison, { type SwingAlignment } from "@/components/SessionSwingComparison";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -29,14 +31,22 @@ export default function SessionDetailPage() {
   const [manualEndMs, setManualEndMs] = useState(4200);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [reportLoading, setReportLoading] = useState(false);
-  const [trendMetric, setTrendMetric] = useState<"score" | "spine" | "head" | "tempo">("score");
+  const [reportLoading, setReportLoading] = useState(true);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState("");
+  const [manualError, setManualError] = useState("");
+  const [listError, setListError] = useState(false);
+  const requestSequence = useRef(0);
+  const [selectedVideoId, setSelectedVideoId] = useState("");
   const [previewSwingId, setPreviewSwingId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    const request = ++requestSequence.current;
     try {
       const s = await apiFetch<any>(`/api/sessions/${sessionId}`);
+      if (request !== requestSequence.current) return;
       setSessionData(s);
+      setSessionError("");
 
       if (s.videos && s.videos.length > 0) {
         const results = await Promise.allSettled(
@@ -44,6 +54,8 @@ export default function SessionDetailPage() {
             apiFetch<{ items: SwingSegmentItem[] }>(`/api/videos/${video.id}/swings`)
           )
         );
+        if (request !== requestSequence.current) return;
+        setListError(results.some((entry) => entry.status === "rejected"));
         const list = results.flatMap((entry) => entry.status === "fulfilled" ? entry.value.items || [] : []);
         setSwings(list);
         const query = new URLSearchParams(window.location.search);
@@ -63,13 +75,26 @@ export default function SessionDetailPage() {
       // 立即解鎖時間軸與切球清單渲染！
       setLoading(false);
 
-      // 異步背景獲取教練報告，不阻斷主畫面互動
+      if (s.videos?.some((v: any) => ["queued", "running"].includes(v.latest_job?.status))) {
+        setReport(null);
+        return;
+      }
       setReportLoading(true);
-      apiFetch<any>(`/api/sessions/${sessionId}/report`)
-        .then((rep) => setReport(rep))
-        .catch(() => {})
-        .finally(() => setReportLoading(false));
+      setReportError(null);
+      try {
+        const result = await apiFetch<any>(`/api/sessions/${sessionId}/report`);
+        if (request === requestSequence.current) setReport(result);
+      } catch (error: any) {
+        if (request === requestSequence.current) {
+          setReport(null);
+          setReportError(error.message);
+        }
+      } finally {
+        if (request === requestSequence.current) setReportLoading(false);
+      }
     } catch (err: any) {
+      if (request !== requestSequence.current) return;
+      setSessionError(err.message || "載入場次失敗");
       if (String(err.message).includes("401")) {
         router.push("/login");
       }
@@ -79,7 +104,8 @@ export default function SessionDetailPage() {
 
   useEffect(() => {
     loadAll();
-  }, [loadAll, router]);
+    return () => { requestSequence.current++; };
+  }, [loadAll]);
 
   useEffect(() => {
     const hasPendingJob = sessionData?.videos?.some(
@@ -113,18 +139,23 @@ export default function SessionDetailPage() {
   const handleAddManualSwing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sessionData?.videos?.length) return;
-    const vidId = sessionData.videos[0].id;
-    await apiFetch(`/api/videos/${vidId}/swings`, {
-      method: "POST",
-      body: JSON.stringify({
-        start_ms: Number(manualStartMs),
-        end_ms: Number(manualEndMs),
-        label: "valid_swing",
-        ball_strike_status: "confirmed_strike",
-        notes: "使用者於時間軸手動新增片段",
-      }),
-    });
-    await loadAll();
+    const vidId = primaryVideo.id;
+    setManualError("");
+    try {
+      await apiFetch(`/api/videos/${vidId}/swings`, {
+        method: "POST",
+        body: JSON.stringify({
+          start_ms: Number(manualStartMs),
+          end_ms: Number(manualEndMs),
+          label: "swing_candidate",
+          ball_strike_status: "strike_unknown",
+          notes: "使用者於時間軸手動新增片段",
+        }),
+      });
+      await loadAll();
+    } catch (err: any) {
+      setManualError(err.message || "新增片段失敗");
+    }
   };
 
   const handleDeleteSwing = async (swingId: string) => {
@@ -133,12 +164,11 @@ export default function SessionDetailPage() {
   };
 
   const handleExportHighlight = async (layout: "original" | "9:16") => {
-    const validIds = swings
-      .filter((s) => s.label !== "practice_swing")
-      .slice(0, 3)
-      .map((s) => s.id);
-    const targetIds = validIds.length > 0 ? validIds : swings.slice(0, 2).map((s) => s.id);
-    if (targetIds.length === 0) return;
+    const targetIds = currentRankList.slice(0, 3).map((item) => item.segment_id);
+    if (!targetIds.length) {
+      setExportMsg("此分類目前沒有可匯出的精選球。");
+      return;
+    }
 
     setExportMsg("正在建立 MP4 匯出任務...");
     try {
@@ -170,12 +200,20 @@ export default function SessionDetailPage() {
   if (!sessionData) {
     return (
       <div className="py-16 text-center text-sm text-red-300">
-        找不到該練習場次資料
+        {sessionError || "找不到該練習場次資料"} <button className="p-2 underline" onClick={loadAll}>重試</button>
       </div>
     );
   }
 
-  const primaryVideo = sessionData.videos?.[0];
+  const videos = sessionData.videos || [];
+  const primaryVideo = videos.find((v: { id: string }) => v.id === selectedVideoId) || videos[0];
+  const clipLabel = (s: SwingSegmentItem) => {
+    const index = videos.findIndex((v: { id: string }) => v.id === s.video_id);
+    return `${videos.length > 1 ? `影片 ${index + 1} · ` : ""}第 ${s.sequence_no} 球`;
+  };
+  const videoSwings = swings.filter((swing) => swing.video_id === primaryVideo?.id);
+  const pending = videos.some((v: any) => ["queued", "running"].includes(v.latest_job?.status));
+  const reportReady = !pending && !reportLoading && !reportError;
   const durationMs = Math.max(1000, primaryVideo?.duration_ms || 16000);
   const selectComparison = (ids: [string, string], mode = alignment) => {
     setCompareIds(ids);
@@ -206,12 +244,18 @@ export default function SessionDetailPage() {
           <h1 className="mt-1 text-xl font-bold text-white">
             {sessionData.title}
           </h1>
-          <p className="mt-0.5 text-xs text-gray-400">
-            {sessionData.notes || "系統僅計算 2D 畫面可觀測之幾何指標，不捏造球速、距離與飛行弧線"}
-          </p>
+          {sessionData.notes && <p className="mt-1 text-sm text-gray-400">{sessionData.notes}</p>}
         </div>
 
-        <div className="flex flex-wrap gap-2">
+      </section>
+
+      <SessionReviewFocus focus={report?.review_focus} tempo={report?.summary?.personal_tempo}
+        sourceName={videos.length > 1 ? videos.find((v: { id: string }) => v.id === report?.review_focus?.video_id)?.original_name : undefined}
+        summary={report?.coach_report?.summary} pending={pending} loading={reportLoading}
+        error={reportError} onRetry={loadAll} />
+      <details className="rounded-xl border border-gray-800 bg-[#0d141a] px-4 py-2">
+        <summary className="cursor-pointer py-2 text-sm font-semibold">影片重掃與精選匯出</summary>
+        <div className="mt-3 flex flex-wrap gap-2">
           {primaryVideo && (
             <button
               onClick={() => handleTriggerAnalyze(primaryVideo.id, true)}
@@ -220,23 +264,29 @@ export default function SessionDetailPage() {
               重新掃描分析 (保留人工校正)
             </button>
           )}
+          {currentRankList.length > 0 && <p className="w-full text-sm text-gray-300">
+            {{ posture: "姿勢", tempo: "節奏", finish: "收桿", ig: "畫面" }[rankingTab]}精選順序 · {currentRankList.slice(0, 3).map((item) => {
+              const swing = swings.find((s) => s.id === item.segment_id);
+              return swing ? clipLabel(swing) : "球段載入中";
+            }).join(" → ")}
+          </p>}
           <button
             onClick={() => handleExportHighlight("original")}
-            disabled={swings.length === 0}
+            disabled={!currentRankList.length || !reportReady}
             className="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
           >
             匯出精選原始比例 MP4
           </button>
           <button
             onClick={() => handleExportHighlight("9:16")}
-            disabled={swings.length === 0}
+            disabled={!currentRankList.length || !reportReady}
             className="rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-500 disabled:opacity-40"
           >
             匯出 9:16 直式社群短片
           </button>
         </div>
-      </section>
-
+      </details>
+      {listError && <p role="alert">部分影片的球段未載入。<button onClick={loadAll} className="p-2 underline">重新載入</button></p>}
       {exportMsg && (
         <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-xs text-emerald-200">
           <span>{exportMsg}</span>
@@ -247,7 +297,7 @@ export default function SessionDetailPage() {
       )}
 
       {/* 影片與佇列狀態 */}
-      {primaryVideo?.latest_job && (
+      {primaryVideo?.latest_job && primaryVideo.latest_job.status !== "completed" && (
         <section className="rounded-2xl border border-gray-800 bg-[#0d141a] p-4">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">
@@ -271,20 +321,26 @@ export default function SessionDetailPage() {
         <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
           <div>
             <h2 className="text-base font-bold text-white">
-              練習場影片時間軸 (Coarse-to-Fine 自動切球 + 人工微調)
+              影片時間軸
             </h2>
             <p className="text-xs text-gray-400">
               綠色代表正式揮桿、黃色代表需人工複核、灰色代表空揮練習。點擊任一球可進入單球逐幀骨架檢視。
             </p>
           </div>
           <span className="text-xs text-gray-400">
-            總片長：{formatMsToTimestamp(durationMs)} · 共 {swings.length} 球
+            總片長：{formatMsToTimestamp(durationMs)} · 本片 {videoSwings.length} 段
           </span>
         </div>
 
+        {videos.length > 1 && <label className="flex flex-wrap items-center gap-2 text-sm">
+          目前影片
+          <select value={primaryVideo.id} onChange={(e) => setSelectedVideoId(e.target.value)} className="max-w-full rounded-lg bg-gray-900 p-2">
+            {videos.map((v: any, i: number) => <option key={v.id} value={v.id}>{i + 1} · {v.original_name}</option>)}
+          </select>
+        </label>}
         {/* 視覺化時間軸軌道 */}
         <div className="relative h-14 w-full overflow-hidden rounded-xl border border-gray-700 bg-black/60">
-          {swings.map((sw) => {
+          {videoSwings.map((sw) => {
             const leftPct = Math.min(98, Math.max(0, (sw.start_ms / durationMs) * 100));
             const widthPct = Math.max(
               3,
@@ -304,10 +360,11 @@ export default function SessionDetailPage() {
                 href={`/swings/${sw.id}`}
                 style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                 className={`absolute top-2 bottom-2 flex flex-col items-center justify-center rounded-lg border px-1 text-[10px] font-bold text-white shadow transition hover:brightness-125 ${bgClass}`}
+                aria-label={clipLabel(sw)}
                 title={`#${sw.sequence_no} (${formatMsToTimestamp(sw.start_ms)} - ${formatMsToTimestamp(sw.end_ms)})`}
               >
-                <span>#{sw.sequence_no}</span>
-                <span className="text-[9px] opacity-90">
+                <span>{sw.sequence_no}</span>
+                <span className="hidden text-[9px] opacity-90 md:inline">
                   {sw.overall_score !== null ? `${sw.overall_score}分` : "N/A"}
                 </span>
               </Link>
@@ -321,222 +378,36 @@ export default function SessionDetailPage() {
           className="flex flex-wrap items-end gap-3 rounded-xl border border-gray-800 bg-black/30 p-3 text-xs"
         >
           <div>
-            <label className="block text-[11px] text-gray-400">手動新增起點 (ms)</label>
+            <label htmlFor="manual-start-ms" className="block text-[11px] text-gray-400">手動新增起點 (ms)</label>
             <input
               type="number"
               min={0}
-              value={manualStartMs}
+              id="manual-start-ms" value={manualStartMs}
               onChange={(e) => setManualStartMs(Number(e.target.value))}
               className="mt-1 w-28 rounded-lg border border-gray-700 bg-black/60 px-2.5 py-1.5 text-white"
             />
           </div>
           <div>
-            <label className="block text-[11px] text-gray-400">手動新增終點 (ms)</label>
+            <label htmlFor="manual-end-ms" className="block text-[11px] text-gray-400">手動新增終點 (ms)</label>
             <input
               type="number"
               min={500}
-              value={manualEndMs}
+              id="manual-end-ms" value={manualEndMs}
               onChange={(e) => setManualEndMs(Number(e.target.value))}
               className="mt-1 w-28 rounded-lg border border-gray-700 bg-black/60 px-2.5 py-1.5 text-white"
             />
           </div>
+          {manualError && <p role="alert">{manualError}</p>}
           <button
-            type="submit"
+            disabled={!primaryVideo} type="submit"
             className="rounded-lg border border-emerald-600/60 bg-emerald-600/20 px-3 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-600 hover:text-white"
           >
             + 手動新增揮桿片段
           </button>
         </form>
 
-        {/* 揮桿動作長期進步與穩定度曲線 (Progress Trend Analytics) */}
-        {swings.length >= 2 && (
-          <div className="rounded-xl border border-gray-800 bg-black/40 p-4 space-y-3">
-            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-              <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-                  <span>📈 揮桿動作進步與穩定度曲線</span>
-                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-400 font-medium">
-                    室內模擬器級數據
-                  </span>
-                </h3>
-                <p className="text-[11px] text-gray-400">
-                  球員在各球動作指標上的連續變化，實時追蹤體能、節奏與動作穩定度的真實進步曲線。
-                </p>
-              </div>
-
-              {/* 指標切換鈕 */}
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {[
-                  { key: "score", label: "綜合動作評分" },
-                  { key: "spine", label: "前傾穩定度" },
-                  { key: "head", label: "頭部微動" },
-                  { key: "tempo", label: "節奏一致性" },
-                ].map((m) => (
-                  <button
-                    key={m.key}
-                    type="button"
-                    onClick={() => setTrendMetric(m.key as any)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                      trendMetric === m.key
-                        ? "bg-emerald-600 text-white shadow-sm"
-                        : "border border-gray-800 bg-black/60 text-gray-400 hover:text-white"
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* SVG 折線圖 */}
-            {(() => {
-              const scorableSwings = swings.filter((s) => s.overall_score !== null);
-              if (scorableSwings.length < 2) return null;
-
-              const getVal = (s: SwingSegmentItem) => {
-                if (trendMetric === "score") return s.overall_score ?? 0;
-                if (trendMetric === "spine")
-                  return s.subscores?.spine_tilt_stability?.score ?? 0;
-                if (trendMetric === "head")
-                  return s.subscores?.head_stability?.score ?? 0;
-                if (trendMetric === "tempo")
-                  return s.subscores?.tempo_consistency?.score ?? 0;
-                return s.overall_score ?? 0;
-              };
-
-              const vals = scorableSwings.map(getVal);
-              const maxVal = Math.max(...vals, 90);
-              const minVal = Math.max(0, Math.min(...vals, 60) - 10);
-              const range = Math.max(10, maxVal - minVal);
-
-              const w = 700;
-              const h = 150;
-              const padX = 40;
-              const padY = 25;
-
-              const pts = vals.map((v, i) => {
-                const x = padX + (i / (vals.length - 1)) * (w - padX * 2);
-                const y = h - padY - ((v - minVal) / range) * (h - padY * 2);
-                return { x, y, v, s: scorableSwings[i] };
-              });
-
-              const pathD = pts.reduce(
-                (acc, pt, idx) =>
-                  idx === 0 ? `M ${pt.x} ${pt.y}` : `${acc} L ${pt.x} ${pt.y}`,
-                ""
-              );
-
-              // 職業標竿線 Y (85分)
-              const proY =
-                h - padY - ((85 - minVal) / range) * (h - padY * 2);
-
-              const firstHalf = vals.slice(0, Math.floor(vals.length / 2));
-              const secondHalf = vals.slice(Math.floor(vals.length / 2));
-              const avg1 = firstHalf.reduce((a, b) => a + b, 0) / (firstHalf.length || 1);
-              const avg2 = secondHalf.reduce((a, b) => a + b, 0) / (secondHalf.length || 1);
-              const delta = Math.round((avg2 - avg1) * 10) / 10;
-
-              return (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs text-gray-400">
-                    <span className="flex items-center gap-2">
-                      <span>場次均分: <b className="text-white">{(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)}分</b></span>
-                      <span>·</span>
-                      <span>最高單球: <b className="text-emerald-400">{Math.max(...vals)}分</b></span>
-                    </span>
-                    <span className={`font-semibold ${delta >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
-                      {delta >= 0 ? `↑ 後半場狀態提升 +${delta} 分` : `↓ 動作略有疲勞下滑 ${delta} 分`}
-                    </span>
-                  </div>
-
-                  <div className="relative w-full overflow-hidden rounded-xl border border-gray-800 bg-[#070b0e] p-2">
-                    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-36">
-                      <defs>
-                        <linearGradient id="curveGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#10b981" stopOpacity="0.4" />
-                          <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
-                        </linearGradient>
-                      </defs>
-
-                      {/* 職業標竿參考虛線 (85分) */}
-                      {proY >= padY && proY <= h - padY && (
-                        <g>
-                          <line
-                            x1={padX}
-                            y1={proY}
-                            x2={w - padX}
-                            y2={proY}
-                            stroke="#fbbf24"
-                            strokeWidth="1.2"
-                            strokeDasharray="4 4"
-                            opacity="0.6"
-                          />
-                          <text
-                            x={w - padX - 4}
-                            y={proY - 4}
-                            fill="#fbbf24"
-                            fontSize="9"
-                            textAnchor="end"
-                            fontWeight="bold"
-                          >
-                            PGA 巡迴賽標竿 (85分)
-                          </text>
-                        </g>
-                      )}
-
-                      {/* 面積填色 */}
-                      <path
-                        d={`${pathD} L ${pts[pts.length - 1].x} ${h - padY} L ${pts[0].x} ${h - padY} Z`}
-                        fill="url(#curveGrad)"
-                      />
-
-                      {/* 折線 */}
-                      <path
-                        d={pathD}
-                        fill="none"
-                        stroke="#10b981"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-
-                      {/* 數據點 */}
-                      {pts.map((pt, idx) => (
-                        <g key={idx} className="cursor-pointer">
-                          <circle
-                            cx={pt.x}
-                            cy={pt.y}
-                            r="4.5"
-                            fill="#070b0e"
-                            stroke="#10b981"
-                            strokeWidth="2"
-                          />
-                          <text
-                            x={pt.x}
-                            y={pt.y - 8}
-                            fill="#9ca3af"
-                            fontSize="9"
-                            textAnchor="middle"
-                          >
-                            {pt.v}
-                          </text>
-                          <text
-                            x={pt.x}
-                            y={h - 8}
-                            fill="#6b7280"
-                            fontSize="9"
-                            textAnchor="middle"
-                          >
-                            #{pt.s.sequence_no}
-                          </text>
-                        </g>
-                      ))}
-                    </svg>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
+        {reportReady && report?.summary && (
+          <SessionScoreTrend swings={report.swings} delta={report.summary.trend_delta} />
         )}
 
         {/* 每一球列表 */}
@@ -552,7 +423,7 @@ export default function SessionDetailPage() {
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-bold text-white">
-                      第 #{sw.sequence_no} 球
+                      {clipLabel(sw)}
                     </span>
                     <span
                       className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
@@ -797,16 +668,16 @@ export default function SessionDetailPage() {
                 可選擇本場次任意兩球對照 5 項子分數、階段時間差與穩定度變化
               </p>
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex max-w-full flex-wrap items-center gap-2 text-xs">
               <select
                 value={compareIds[0]}
                 aria-label="基準球"
-                onChange={(e) => selectComparison([e.target.value, compareIds[1]])}
+                onChange={(e) => selectComparison([e.target.value, e.target.value === compareIds[1] ? compareIds[0] : compareIds[1]])}
                 className="rounded-lg border border-gray-700 bg-black/50 px-2.5 py-1.5 text-white"
               >
                 {swings.map((s) => (
                   <option key={s.id} value={s.id}>
-                    基準球：第 #{s.sequence_no} 球 ({s.overall_score ?? "N/A"}分)
+                    {clipLabel(s)} ({s.overall_score ?? "N/A"}分)
                   </option>
                 ))}
               </select>
@@ -814,12 +685,12 @@ export default function SessionDetailPage() {
               <select
                 value={compareIds[1]}
                 aria-label="對照球"
-                onChange={(e) => selectComparison([compareIds[0], e.target.value])}
+                onChange={(e) => selectComparison([e.target.value === compareIds[0] ? compareIds[1] : compareIds[0], e.target.value])}
                 className="rounded-lg border border-gray-700 bg-black/50 px-2.5 py-1.5 text-white"
               >
                 {swings.map((s) => (
                   <option key={s.id} value={s.id}>
-                    對照球：第 #{s.sequence_no} 球 ({s.overall_score ?? "N/A"}分)
+                    {clipLabel(s)} ({s.overall_score ?? "N/A"}分)
                   </option>
                 ))}
               </select>
@@ -840,7 +711,7 @@ export default function SessionDetailPage() {
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-bold text-white">
-                      {idx === 0 ? "基準球 (A)" : "對照球 (B)"}：第 #{sw.sequence_no} 球
+                      {idx === 0 ? "基準球 (A)" : "對照球 (B)"}：{clipLabel(sw)}
                     </span>
                     <span className="text-sm font-bold text-emerald-400">
                       綜合 {sw.overall_score ?? "N/A"} 分
@@ -885,7 +756,7 @@ export default function SessionDetailPage() {
         </section>
       )}
 
-      {report?.coach_report && (
+      {reportReady && report?.coach_report && (
         <section className="rounded-2xl border border-emerald-900/60 bg-[#0d161d] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -908,7 +779,7 @@ export default function SessionDetailPage() {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <h3 className="text-xs font-bold text-gray-300">
-                關鍵指標觀測證據 (可點擊時間碼驗證)
+                觀測證據
               </h3>
               {(report.coach_report.observations || []).map(
                 (obs: any, i: number) => (
@@ -920,7 +791,10 @@ export default function SessionDetailPage() {
                     <p className="mt-1 text-gray-400">{obs.detail}</p>
                     <div className="mt-1.5 text-[11px] text-emerald-400">
                       指標：{obs.metric_key} = {obs.metric_value ?? "N/A"} · 時間點：
-                      {formatMsToTimestamp(obs.time_ms)} · 信心度{" "}
+                      {swings.some((sw) => sw.id === obs.segment_id && typeof obs.time_ms === "number" &&
+                        sw.events?.some((ev) => ev.time_ms === obs.time_ms && ev.confidence >= 0.65))
+                        ? <Link className="underline" href={evidenceHref(obs.segment_id, obs.time_ms)}>{formatMsToTimestamp(obs.time_ms)}</Link>
+                        : "缺少可定位的事件"} · 信心度{" "}
                       {Math.round((obs.confidence || 0) * 100)}%
                     </div>
                   </div>

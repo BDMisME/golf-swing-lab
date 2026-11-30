@@ -32,18 +32,7 @@ export default function DashboardPage() {
   }, [router]);
 
   const totalSwings = sessions.reduce((acc, s) => acc + (s.swing_count || 0), 0);
-  const scoredSessions = sessions.filter(
-    (s) => typeof s.average_overall_score === "number"
-  );
-  const avgScore =
-    scoredSessions.length > 0
-      ? (
-          scoredSessions.reduce(
-            (acc, s) => acc + (s.average_overall_score || 0),
-            0
-          ) / scoredSessions.length
-        ).toFixed(1)
-      : "N/A";
+  const reviewCount = sessions.reduce((count, session) => count + (session.needs_review_count || 0), 0);
 
   return (
     <div className="space-y-6">
@@ -83,12 +72,12 @@ export default function DashboardPage() {
           </div>
         </div>
         <div className="rounded-2xl border border-gray-800 bg-[#0d141a] p-4">
-          <div className="text-xs text-gray-400">歷史場次平均綜合動作分</div>
+          <div className="text-xs text-gray-400">待確認片段</div>
           <div className="mt-1 text-2xl font-bold text-amber-400">
-            {avgScore}
+            {reviewCount}
           </div>
           <div className="mt-0.5 text-[11px] text-gray-500">
-            依據 score-v1 (僅統計覆蓋率 ≥ 70% 之有效球)
+            開啟場次即可回看片段
           </div>
         </div>
       </section>
@@ -180,7 +169,7 @@ export default function DashboardPage() {
                         ? Number(
                             s.average_overall_score ?? (s as any).average_score
                           ).toFixed(1)
-                        : "待分析"}
+                        : (s.score_versions?.length ?? 0) > 1 ? "含不同評分版本" : "尚無可用分數"}
                     </div>
                   </div>
                   <Link

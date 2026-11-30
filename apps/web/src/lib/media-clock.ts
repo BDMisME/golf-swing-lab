@@ -54,3 +54,13 @@ export function seekTimeInsideFrame(timeline: SwingFrameTimeline | null, playbac
   // 整數微秒可能比容器的實際影格邊界早一點。只偏移播放定位，編修仍使用原片 PTS。
   return playbackSec + Math.min(0.001, interval / 2);
 }
+
+/** 偵測事件以整數毫秒記錄，定位最接近的原片 PTS。 */
+export function evidenceFrameTime(timeline: SwingFrameTimeline, eventMs: number): number | null {
+  if (timeline.source !== "original" || !Number.isFinite(eventMs)) return null;
+  const sec = eventMs / 1000;
+  const before = stepFrameTime(timeline, sec, 0);
+  const after = stepFrameTime(timeline, sec, 1);
+  if (before === null || after === null) return null;
+  return Math.abs(after - sec) < Math.abs(before - sec) ? after : before;
+}

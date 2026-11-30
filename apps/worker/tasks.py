@@ -21,6 +21,7 @@ from apps.api.models import (
     UserSetting,
     Video,
 )
+from apps.api.services.personal_tempo import lock_tempo_session, refresh_session_tempo, scoring_tempo_sample
 from apps.api.services.swing_preservation import replaceable_segments
 from packages.analysis.detection.scanner import CoarseToFineDetector, compute_time_iou
 from packages.analysis.exporter import export_swing_compilation
@@ -243,6 +244,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                     else None
                 )
 
+                lock_tempo_session(db, video.session_id)
                 db.execute(select(Video.id).where(Video.id == video.id).with_for_update()).scalar_one()
                 retained, replaceable = replaceable_segments(db, video)
                 for old_seg in replaceable:
@@ -256,6 +258,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                         for seg in retained
                     )
                 ]
+                tempo_sample = scoring_tempo_sample(db, video, unrepresented)
                 used_sequence = {seg.sequence_no for seg in retained}
                 idx = 0
                 for cand in unrepresented:
@@ -319,7 +322,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                         quality_metadata=cand.quality_metadata,
                         weights=custom_weights,
                         score_version=settings.scoring_version,
-                        label=cand.label,
+                        label=cand.label, tempo_sample=tempo_sample,
                     )
                     db.add(
                         SwingScore(
@@ -335,6 +338,7 @@ def run_video_analysis_job(job_id: str) -> dict[str, Any]:
                         )
                     )
 
+                refresh_session_tempo(db, video)
                 job.status = "completed"
                 job.stage = "completed"
                 job.progress = 100

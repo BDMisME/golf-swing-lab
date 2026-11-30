@@ -21,6 +21,7 @@ from packages.analysis.detection.scanner import CoarseToFineDetector
 from packages.analysis.pose.extractor import MODEL_PATH
 from packages.analysis.probe import probe_video_file
 from packages.analysis.scoring.engine import compute_swing_score
+from packages.analysis.tempo import TempoSample, candidate_tempo_ratios
 
 
 def sha256(path: Path) -> str:
@@ -71,9 +72,10 @@ def evaluate_video(path: Path, annotation: dict | None) -> dict:
     source_sha = sha256(path)
     started = time.monotonic()
     candidates, quality = CoarseToFineDetector().analyze_video(path, meta.duration_ms)
+    tempo_sample = TempoSample.from_ratios(candidate_tempo_ratios(candidates))
     evidence, detections = [], []
     for candidate in candidates:
-        score = compute_swing_score(candidate.metrics, candidate.quality_metadata, label=candidate.label)
+        score = compute_swing_score(candidate.metrics, candidate.quality_metadata, label=candidate.label, tempo_sample=tempo_sample)
         item = {
             "id": f"sample-{candidate.sequence_no}", "sequence_no": candidate.sequence_no,
             "label": candidate.label, "review_status": candidate.review_status,

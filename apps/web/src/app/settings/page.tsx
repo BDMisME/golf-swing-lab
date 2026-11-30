@@ -10,11 +10,11 @@ export default function SettingsPage() {
   const [handedness, setHandedness] = useState<"right" | "left">("right");
   const [cameraAngle, setCameraAngle] = useState("DTL");
   const [weights, setWeights] = useState({
-    spine_tilt_stability: 0.25,
-    head_stability: 0.15,
-    path_repeatability: 0.2,
-    tempo_consistency: 0.2,
-    finish_balance: 0.2,
+    spine_tilt_stability: 25,
+    head_stability: 15,
+    path_repeatability: 20,
+    tempo_consistency: 20,
+    finish_balance: 20,
   });
   const [llmProvider, setLlmProvider] = useState<
     "none" | "gemini" | "openai-compatible"
@@ -23,6 +23,7 @@ export default function SettingsPage() {
   const [llmModel, setLlmModel] = useState("gpt-4o-mini");
   const [llmApiKey, setLlmApiKey] = useState("");
   const [hasSavedKey, setHasSavedKey] = useState(false);
+  const [recalculateAll, setRecalculateAll] = useState(false);
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -34,7 +35,11 @@ export default function SettingsPage() {
         setHandedness(s.handedness || "right");
         setCameraAngle(s.camera_angle || "DTL");
         if (s.score_weights) {
-          setWeights((prev) => ({ ...prev, ...s.score_weights }));
+          const values = Object.entries(s.score_weights) as [string, number][];
+          const scale = values.length && values.every(([, value]) => value <= 1) ? 100 : 1;
+          setWeights((prev) => ({
+            ...prev, ...Object.fromEntries(values.map(([key, value]) => [key, value * scale])),
+          }));
         }
         setLlmProvider(s.llm_provider || "none");
         setLlmBaseUrl(s.llm_base_url || "https://api.openai.com/v1");
@@ -55,6 +60,7 @@ export default function SettingsPage() {
         handedness,
         camera_angle: cameraAngle,
         score_weights: weights,
+        recalculate_all: recalculateAll,
         llm_provider: llmProvider,
         llm_base_url: llmBaseUrl,
         llm_model: llmModel,
@@ -69,9 +75,8 @@ export default function SettingsPage() {
       setWeights(res.score_weights);
       setHasSavedKey(Boolean(res.has_llm_api_key));
       setLlmApiKey("");
-      setBanner(
-        "已儲存個人球桿設定與評分權重（系統已自動正規化權重總和為 100% 並重算所有現有揮桿分數）！"
-      );
+      setBanner(recalculateAll ? `設定已儲存，已重算 ${res.recalculated_segments} 個球段。` : "設定已儲存，下次分析會套用這組權重。");
+      setRecalculateAll(false);
     } catch (err: any) {
       setErrorMsg(`儲存設定失敗：${err?.message || "未知錯誤"}`);
     } finally {
@@ -94,7 +99,7 @@ export default function SettingsPage() {
           個人球桿偏好、評分權重與 AI 教練設定
         </h1>
         <p className="mt-1 text-xs text-gray-400">
-          調整 5 項動作子分數權重後，後端會即時重新計算所有歷史場次之 score-v1 分數。API Key 僅保存於伺服器端，絕不回傳至瀏覽器。
+          調整 5 項動作子分數權重後，後端會即時重新計算所有歷史場次的內部動作分數。API Key 僅保存於伺服器端，絕不回傳至瀏覽器。
         </p>
       </div>
 
@@ -158,7 +163,6 @@ export default function SettingsPage() {
               className="w-full rounded-xl border border-gray-700 bg-black/40 px-3 py-2 text-sm text-white"
             >
               <option value="DTL">後方飛球線 (DTL)</option>
-              <option value="Face-On">正面視角 (Face-On)</option>
             </select>
           </div>
         </div>
@@ -166,19 +170,18 @@ export default function SettingsPage() {
         {/* 5 子分數權重滑桿 */}
         <div className="space-y-3 border-t border-gray-800 pt-4">
           <h2 className="text-sm font-bold text-white">
-            score-v1 動作子分數權重配置 (儲存時自動正規化總和為 100%)
+            動作分項權重（計分時按比例換算）
           </h2>
           {weightMeta.map((m) => {
-            const rawVal = weights[m.key] || 20;
-            const pctVal = rawVal <= 1 ? Math.round(rawVal * 100) : Math.round(rawVal);
+            const pctVal = Math.round(weights[m.key]);
             return (
               <div key={m.key} className="space-y-1">
                 <div className="flex justify-between text-xs">
-                  <span className="text-gray-300">{m.label}</span>
+                  <label htmlFor={m.key} className="text-gray-300">{m.label}</label>
                   <span className="font-bold text-emerald-400">{pctVal}%</span>
                 </div>
                 <input
-                  type="range"
+                  id={m.key} type="range"
                   min={5}
                   max={60}
                   step={5}
@@ -314,12 +317,16 @@ export default function SettingsPage() {
           )}
         </div>
 
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={recalculateAll} onChange={(event) => setRecalculateAll(event.target.checked)} />
+          同時用這組權重重算我的所有場次
+        </label>
         <button
           type="submit"
           disabled={saving}
           className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-bold text-white shadow-lg hover:bg-emerald-500 disabled:opacity-50"
         >
-          {saving ? "儲存並重新計算分數中..." : "儲存設定並即時重算場次評分"}
+          {saving ? "正在儲存…" : recalculateAll ? "儲存並重算所有場次" : "儲存設定"}
         </button>
       </form>
     </div>

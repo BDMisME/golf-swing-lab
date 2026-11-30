@@ -228,10 +228,10 @@ export default function NewSessionPage() {
       >
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-300">
+            <label htmlFor="session-title" className="mb-1 block text-xs font-medium text-gray-300">
               場次標題
             </label>
-            <input
+            <input id="session-title"
               type="text"
               required
               value={title}
@@ -240,10 +240,10 @@ export default function NewSessionPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-300">
+            <label htmlFor="session-date" className="mb-1 block text-xs font-medium text-gray-300">
               練習日期
             </label>
-            <input
+            <input id="session-date"
               type="date"
               required
               value={date}
@@ -255,10 +255,10 @@ export default function NewSessionPage() {
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-300">
+            <label htmlFor="session-club" className="mb-1 block text-xs font-medium text-gray-300">
               使用球桿
             </label>
-            <select
+            <select id="session-club"
               value={club}
               onChange={(e) => setClub(e.target.value)}
               className="w-full rounded-xl border border-gray-700 bg-black/40 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
@@ -271,10 +271,10 @@ export default function NewSessionPage() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-300">
+            <label htmlFor="session-hand" className="mb-1 block text-xs font-medium text-gray-300">
               慣用手
             </label>
-            <select
+            <select id="session-hand"
               value={handedness}
               onChange={(e) => setHandedness(e.target.value as "right" | "left")}
               className="w-full rounded-xl border border-gray-700 bg-black/40 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
@@ -285,25 +285,24 @@ export default function NewSessionPage() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-300">
+            <label htmlFor="session-camera" className="mb-1 block text-xs font-medium text-gray-300">
               拍攝視角
             </label>
-            <select
+            <select id="session-camera"
               value={cameraAngle}
               onChange={(e) => setCameraAngle(e.target.value)}
               className="w-full rounded-xl border border-gray-700 bg-black/40 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
             >
               <option value="DTL">後方飛球線 (DTL - 推薦主視角)</option>
-              <option value="Face-On">正面視角 (Face-On - 實驗性)</option>
             </select>
           </div>
         </div>
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-gray-300">
+          <label htmlFor="session-notes" className="mb-1 block text-xs font-medium text-gray-300">
             練習備註
           </label>
-          <input
+          <input id="session-notes"
             type="text"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
@@ -317,7 +316,7 @@ export default function NewSessionPage() {
               選擇練習場影片檔案（支援多選 .MOV / .MP4）
             </span>
             <p className="mt-1 text-xs text-gray-400">
-              自動依 8MB 分段續傳，網路瞬斷可憑 Idempotency Key 續傳已完成區段
+              上傳中斷時，選回同一個原檔即可接續。
             </p>
             <input
               type="file"

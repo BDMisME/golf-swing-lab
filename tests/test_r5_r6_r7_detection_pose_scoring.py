@@ -9,6 +9,7 @@ from packages.analysis.detection.scanner import (
     merge_overlapping_windows,
 )
 from packages.analysis.evaluation.golden_eval import evaluate_against_golden
+from packages.analysis.tempo import TempoSample
 from packages.analysis.scoring.engine import compute_swing_score, rank_session_swings
 from tests.fixtures.video_factory import create_synthetic_dtl_video
 
@@ -103,8 +104,9 @@ def test_score_v1_determinism_coverage_gate_and_rankings() -> None:
         {"metric_key": "finish_hold_ms", "value": 1300.0, "confidence": 0.90},
         {"metric_key": "finish_sway_ratio", "value": 0.02, "confidence": 0.90},
     ]
-    s1 = compute_swing_score(full_metrics)
-    s2 = compute_swing_score(full_metrics)
+    tempo = TempoSample.from_ratios([3, 3.05, 3.1])
+    s1 = compute_swing_score(full_metrics, tempo_sample=tempo)
+    s2 = compute_swing_score(full_metrics, tempo_sample=tempo)
     assert s1.overall_nullable == s2.overall_nullable == 100.0
     assert s1.partial_score is False
     assert s1.coverage == 1.0

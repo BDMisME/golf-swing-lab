@@ -21,6 +21,8 @@ class CoachObservation(BaseModel):
 
 
 class CoachDrill(BaseModel):
+    segment_id: str | None = None
+    time_ms: int | None = None
     focus_area: str
     action_cue: str
     drill_steps: str
@@ -109,6 +111,10 @@ def _reliable_subscore(value: dict[str, Any] | None) -> bool:
 def _evidence_time(swing: dict[str, Any], phase: str) -> int | None:
     for event in swing.get("events") or []:
         if event.get("event_name") == phase:
+            if "confidence" in event:
+                confidence = _finite_number(event["confidence"])
+                if confidence is None or not .65 <= confidence <= 1:
+                    return None
             value = _finite_number(event.get("time_ms"))
             return int(value) if value is not None and value >= 0 else None
     key = {"top": "top_time_ms", "impact_estimated": "impact_time_ms", "finish": "finish_time_ms"}.get(phase)
@@ -154,6 +160,8 @@ class RuleBasedCoachProvider:
         )
         for key, label, metric, phase, cue in focus:
             samples = [s for s in comparable if _reliable_subscore((s.get("subscores") or {}).get(key))]
+            if key == "tempo_consistency":
+                samples = [s for s in samples if s["subscores"][key].get("baseline_ratio") is not None]
             if not samples:
                 continue
             samples.sort(key=lambda s: s["subscores"][key]["score"])
@@ -171,7 +179,8 @@ class RuleBasedCoachProvider:
             ))
             if len(samples) >= 3 and middle < 75 and weak_count * 2 >= len(samples) and time_ms is not None:
                 targets.append((middle, CoachDrill(
-                    focus_area=f"{label}，先復查第 #{representative.get('sequence_no', '—')} 球",
+                    segment_id=representative.get("id"), time_ms=time_ms,
+                    focus_area=f"{label}，先看第 {representative.get('sequence_no', '—')} 球",
                     action_cue=cue,
                     drill_steps="同一球桿與固定鏡位先錄 3 球作基準，再做 5 次慢速練習，最後錄 3 球正常揮桿。"
                                 "這一組只觀察此項，另記下實際觸球感受，與基準並排回看。",
@@ -538,6 +547,8 @@ def compute_swing_action_differences(
     swing = {"events": events}
     for key, identifier, phase, title, unit, cue in definitions:
         item = subscores.get(key) or {}
+        if key == "tempo_consistency" and item.get("baseline_ratio") is None:
+            continue
         if not _reliable_subscore(item) or item["score"] >= 75:
             continue
         time_ms = _evidence_time(swing, phase)

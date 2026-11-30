@@ -563,6 +563,7 @@ class CoarseToFineDetector:
                     wrist_traj.append(point_entry)
 
             quality_meta = {
+                "head_coverage_checked": True,
                 "metric_version": "observable-v3",
                 "pose_sources": sorted({fr.source for fr in fine_frames}),
                 "analysis_input": "source_video",

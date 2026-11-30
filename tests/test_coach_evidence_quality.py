@@ -75,6 +75,7 @@ def test_coaching_does_not_reconstruct_measurement_or_event_or_infer_direction()
     del no_raw["spine_tilt_stability"]["raw_value"]
     assert compute_swing_action_differences(no_raw, events) == []
     assert compute_swing_action_differences(subs, []) == []
+    assert compute_swing_action_differences(subs, [{**e, "confidence": .1} for e in events]) == []
     subs["spine_tilt_stability"]["confidence"] = .2
     assert compute_swing_action_differences(subs, events) == []
 
@@ -186,3 +187,31 @@ def test_unreliable_timing_and_nonfinite_metrics_cannot_produce_overall_score():
         item["value"] = float("nan")
     result = compute_swing_score(values)
     assert result.overall_nullable is None and result.coverage == 0
+
+
+@pytest.mark.parametrize("visible", [{0}, {0, 100, 200, 600, 700, 800, 900, 1000}, set(range(100, 1001, 100))])
+def test_head_occlusions_never_become_zero_displacement_or_full_marks(visible):
+    frames = [frame(ms) for ms in range(0, 1801, 100)]
+    for pose in frames:
+        if pose.time_ms not in visible:
+            pose.landmarks.pop("nose")
+    observed = metrics([frames[0], *frames])
+    assert observed["head_displacement_ratio"]["value"] is None
+    assert compute_swing_score(list(observed.values())).subscores["head_stability"]["score"] is None
+    assert metrics([frame(ms) for ms in range(0, 1801, 100)])["head_displacement_ratio"]["value"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ratio", [2.0, 3.0])
+async def test_repeated_personal_tempo_does_not_trigger_correction(ratio):
+    from packages.analysis.tempo import TempoSample
+
+    metric = [{"metric_key": "backswing_downswing_ratio", "value": ratio, "confidence": .9}]
+    sample = TempoSample.from_ratios([ratio] * 3)
+    sub = compute_swing_score(metric, tempo_sample=sample).subscores["tempo_consistency"]
+    assert sub["score"] == 100 and sub["baseline_count"] == 3 and sample.maximum == sample.minimum
+    rows = [{**swing(), "id": str(i), "subscores": {"tempo_consistency": sub},
+             "events": [{"event_name": "top", "time_ms": 900, "confidence": .9}]} for i in range(3)]
+    report = await RuleBasedCoachProvider().generate_feedback({}, rows)
+    assert report.observations and not report.priority_fixes
+    assert compute_swing_score(metric, tempo_sample=TempoSample.from_ratios([ratio] * 2)).subscores["tempo_consistency"]["score"] is None

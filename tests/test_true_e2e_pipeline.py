@@ -16,7 +16,6 @@ Golf Swing Lab — Release Candidate (RC) 真正全鏈路端到端 (True E2E) �
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -30,7 +29,6 @@ from apps.api.config import get_settings
 from apps.api.db import SessionLocal
 from apps.api.main import app
 from apps.api.models import (
-    AnalysisJob,
     PoseArtifact,
     PracticeSession,
     SwingEvent,
@@ -40,9 +38,10 @@ from apps.api.models import (
     Video,
 )
 from packages.analysis.detection.scanner import CoarseToFineDetector
-from packages.analysis.events.state_machine import DetectedEvent, SwingPhaseStateMachine
+from packages.analysis.events.state_machine import SwingPhaseStateMachine
 from packages.analysis.pose.extractor import FramePoseResult, Landmark2D
 from packages.analysis.probe import generate_proxy_and_thumbnail, probe_video_file
+from packages.analysis.tempo import TempoSample
 from packages.analysis.scoring.engine import compute_swing_score, rank_session_swings
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -297,7 +296,7 @@ def test_e2e_non_swing_protection_and_penalties():
         {"metric_key": "finish_hold_ms", "value": 400.0, "confidence": 0.85, "unit": "ms", "category": "balance"},
         {"metric_key": "finish_sway_ratio", "value": 0.18, "confidence": 0.85, "unit": "sway_ratio", "category": "balance"},
     ]
-    score_bad = compute_swing_score(metrics=bad_metrics, label="valid_swing")
+    score_bad = compute_swing_score(metrics=bad_metrics, label="valid_swing", tempo_sample=TempoSample.from_ratios([2.9, 3, 3.1]))
     assert score_bad.overall_nullable is not None
     # 動作嚴重變形時，總分必須在 45 分以下，絕不給虛高 70+ 分
     assert score_bad.overall_nullable <= 45.0, f"爛球虛高評分: {score_bad.overall_nullable}分"

@@ -1304,14 +1304,14 @@ export interface components {
         CreateManualSwingRequest: {
             /**
              * Ball Strike Status
-             * @default confirmed_strike
+             * @default strike_unknown
              */
             ball_strike_status: string;
             /** End Ms */
             end_ms: number;
             /**
              * Label
-             * @default valid_swing
+             * @default swing_candidate
              */
             label: string;
             /**
@@ -2477,6 +2477,11 @@ export interface components {
              * @default none
              */
             llm_provider: string;
+            /**
+             * Recalculate All
+             * @default false
+             */
+            recalculate_all: boolean;
             /** Recalculate Session Id */
             recalculate_session_id?: string | null;
             /** Score Weights */

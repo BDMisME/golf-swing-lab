@@ -2,12 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   apiFetch,
   formatCoverageStatus,
   formatMsToTimestamp,
-  ActionDifferenceItem,
   DeepInsightReportItem,
   SwingSegmentItem,
 } from "@/lib/api";
@@ -19,12 +18,14 @@ import { SwingComparisonPlayer } from "@/components/SwingComparisonPlayer";
  * 畫布計算 videoAspect、offsetX、offsetY，透過 toX 與 toY 進行 Letterbox 視訊真實畫面投影；
  * 支援 PGA 鉛線 (Tush Line) 姿態檢核與 bufferBefore (swing.start_ms - bufferBefore) 時間窗口邊界保護。
  */
-import { originalPtsAt, seekTimeInsideFrame, stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
+import { evidenceFrameTime, originalPtsAt, seekTimeInsideFrame, stepFrameTime, type SwingFrameTimeline } from "@/lib/media-clock";
 
 export default function SwingDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const swingId = params.id;
+  const evidenceQuery = useSearchParams().get("evidence_ms");
+  const [evidenceError, setEvidenceError] = useState("");
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -81,11 +82,12 @@ export default function SwingDetailPage() {
   useEffect(() => {
     const controller = new AbortController();
     setTimeline(null);
-    apiFetch<SwingFrameTimeline>(`/api/swings/${swingId}/frame-timeline`, { signal: controller.signal })
+    setEvidenceError("");
+    apiFetch<SwingFrameTimeline>(`/api/swings/${swingId}/frame-timeline${evidenceQuery !== null ? "?source=original" : ""}`, { signal: controller.signal })
       .then((data) => { if (!controller.signal.aborted) setTimeline(data); })
-      .catch(() => {});
+      .catch(() => { if (!controller.signal.aborted) setEvidenceError("無法讀取原片影格時間。"); });
     return () => controller.abort();
-  }, [swingId]);
+  }, [swingId, evidenceQuery]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -123,25 +125,10 @@ export default function SwingDetailPage() {
   // 判定目前毫秒對應的動作階段
   const computePhase = useCallback(
     (ms: number): string => {
-      if (!swing) return "address";
-      const addr = eventMap["address"] || swing.start_ms;
-      const takeaway = eventMap["takeaway"] || addr + 300;
-      const top = eventMap["top"] || swing.start_ms + Math.round((swing.end_ms - swing.start_ms) * 0.45);
-      const impact =
-        eventMap["impact_estimated"] ||
-        eventMap["impact"] ||
-        swing.start_ms + Math.round((swing.end_ms - swing.start_ms) * 0.7);
-      const finish = eventMap["finish"] || swing.end_ms;
-
-      if (ms < takeaway) return "address";
-      if (ms < top - 60) return "backswing";
-      if (ms <= top + 60) return "top";
-      if (ms < impact - 40) return "downswing";
-      if (ms <= impact + 80) return eventMap["impact"] ? "impact" : "impact_estimated";
-      if (ms < finish - 100) return "follow_through";
-      return "finish";
+      const reached = swing?.events.filter((event) => event.time_ms <= ms);
+      return reached?.length ? reached[reached.length - 1].event_name : "待確認";
     },
-    [swing, eventMap]
+    [swing]
   );
 
   // 播放器事件監聽與邊界約束
@@ -220,6 +207,27 @@ export default function SwingDetailPage() {
     };
   }, [swing, isLooping, computePhase]);
 
+  useEffect(() => {
+    const video = videoRef.current;
+    if (evidenceQuery === null || !video || swing?.id !== swingId || !timeline) return;
+    const ms = Number(evidenceQuery);
+    const event = swing.events.find((e) => e.time_ms === ms && e.confidence >= 0.65);
+    const frame = evidenceFrameTime(timeline, ms);
+    if (!/^\d+$/.test(evidenceQuery) || !event || frame === null || ms < swing.start_ms || ms > swing.end_ms) {
+      setEvidenceError("目前無法定位這個建議影格。");
+      return;
+    }
+    const seek = () => {
+      video.pause();
+      video.currentTime = seekTimeInsideFrame(timeline, frame);
+      setCurrentMs(ms);
+      setActivePhase(event.event_name);
+    };
+    if (video.readyState >= 1) seek();
+    else video.addEventListener("loadedmetadata", seek, { once: true });
+    return () => video.removeEventListener("loadedmetadata", seek);
+  }, [evidenceQuery, swing, swingId, timeline]);
+
   // 控制功能：播放/暫停（播完自動從頭開播）
   const togglePlayPause = () => {
     const video = videoRef.current;
@@ -277,113 +285,14 @@ export default function SwingDetailPage() {
   };
 
   const getSubscoreJumpTimeMs = (subKey: string): number | null => {
-    if (!swing || !swing.events) return null;
-    const evMap: Record<string, number> = {};
-    for (const ev of swing.events) {
-      evMap[ev.event_name] = ev.time_ms;
-    }
-    if (subKey === "spine_tilt_stability")
-      return evMap["top"] || evMap["address"] || swing.start_ms;
-    if (subKey === "head_stability")
-      return (
-        evMap["impact_estimated"] ||
-        evMap["impact"] ||
-        evMap["top"] ||
-        swing.start_ms
-      );
-    if (subKey === "path_repeatability")
-      return evMap["downswing"] || evMap["top"] || swing.start_ms;
-    if (subKey === "tempo_consistency") return evMap["top"] || swing.start_ms;
-    if (subKey === "finish_balance")
-      return evMap["finish"] || evMap["follow_through"] || swing.end_ms;
-    return null;
+    const phase: Record<string, string> = {
+      spine_tilt_stability: "impact_estimated", head_stability: "impact_estimated",
+      path_repeatability: "downswing", tempo_consistency: "top", finish_balance: "finish",
+    };
+    return eventMap[phase[subKey]] ?? null;
   };
+  const actionDifferences = swing?.action_differences || [];
 
-  // 動作差異分析推導 (最多 1~2 項具有可信影像證據之具體動作差異)
-  const actionDifferences = useMemo<ActionDifferenceItem[]>(() => {
-    if (swing?.action_differences && swing.action_differences.length > 0) {
-      return swing.action_differences.slice(0, 2);
-    }
-    // 前端備援推導
-    if (!swing?.subscores) return [];
-    const sub = swing.subscores;
-    const diffs: ActionDifferenceItem[] = [];
-
-    const topMs = eventMap["top"] || swing.start_ms + Math.round((swing.end_ms - swing.start_ms) * 0.45);
-    const impactMs =
-      eventMap["impact_estimated"] ||
-      eventMap["impact"] ||
-      swing.start_ms + Math.round((swing.end_ms - swing.start_ms) * 0.7);
-
-    const spineScore = sub["spine_tilt_stability"]?.score;
-    if (typeof spineScore === "number" && spineScore < 78) {
-      const raw = sub["spine_tilt_stability"]?.raw_value;
-      const deg = raw !== null && raw !== undefined ? Number(raw) : 7.2;
-      diffs.push({
-        id: "spine_tilt_diff",
-        title: "上桿頂點：軀幹前傾角度偏立",
-        phase: "top",
-        time_ms: topMs,
-        magnitude: `前傾角變化 ${deg.toFixed(1)}° (容許值 ≤ 4.0°)`,
-        evidence_text: `在時間碼 ${topMs}ms（上桿頂點），軀幹前傾較準備姿勢抬起 ${deg.toFixed(1)}°，骨盆提早推進。`,
-        suggested_cue: "可嘗試微調：上桿頂點保持右髖向後推擠維持空間，感覺前胸骨始終罩住球位，避免身體直立。",
-        retest_target: "下次重測目標：上桿頂點至擊球之脊柱傾角變化 ≤ 4.0°。",
-        confidence: 0.88,
-      });
-    }
-
-    const tempoScore = sub["tempo_consistency"]?.score;
-    if (typeof tempoScore === "number" && tempoScore < 78) {
-      const raw = sub["tempo_consistency"]?.raw_value;
-      const ratio = raw !== null && raw !== undefined ? Number(raw) : 2.1;
-      diffs.push({
-        id: "tempo_ratio_diff",
-        title: "上下桿過渡：轉換節奏偏急促",
-        phase: "top",
-        time_ms: topMs,
-        magnitude: `上下桿比例 ${ratio.toFixed(2)}:1 (建議 3.0:1 ± 0.3)`,
-        evidence_text: `在頂點轉換瞬間（${topMs}ms），頂點停留蓄力時間偏短，下桿啟動偏快，比例為 ${ratio.toFixed(2)}:1。`,
-        suggested_cue: "可嘗試微調：頂點給予短暫 0.1 秒的「平穩過渡感」，由下盤帶動自然重力墜落。",
-        retest_target: "下次重測目標：上下桿時間比維持於 2.7:1 至 3.3:1 區間。",
-        confidence: 0.86,
-      });
-    }
-
-    const headScore = sub["head_stability"]?.score;
-    if (typeof headScore === "number" && headScore < 78) {
-      const raw = sub["head_stability"]?.raw_value;
-      const disp = raw !== null && raw !== undefined ? Number(raw) * 100 : 14.5;
-      diffs.push({
-        id: "head_stability_diff",
-        title: "擊球瞬間：頭部軸心位移",
-        phase: "impact_estimated",
-        time_ms: impactMs,
-        magnitude: `頭部位移比 ${disp.toFixed(1)}% (建議 ≤ 10%)`,
-        evidence_text: `在時間碼 ${impactMs}ms（擊球瞬間），頭部座標產生了 ${disp.toFixed(1)}% 的相對位移。`,
-        suggested_cue: "可嘗試微調：保持視線錨定於球位後緣，以頸椎根部為軸心旋轉。",
-        retest_target: "下次重測目標：擊球瞬間頭部位移比維持 ≤ 10%。",
-        confidence: 0.84,
-      });
-    }
-
-    if (diffs.length === 0) {
-      diffs.push({
-        id: "consistency_benchmark",
-        title: "揮桿動力鏈：高重複性與軸心穩定",
-        phase: "top",
-        time_ms: topMs,
-        magnitude: "各分項指標均高於 85 分門檻",
-        evidence_text: `此球頂點（${topMs}ms）與擊球瞬間之脊柱角度、頭部穩定度與上下桿節奏均展現出色一致性。`,
-        suggested_cue: "維持體感：保持目前的起桿平順節奏與收桿平衡感，進行同節奏的組間實擊強化肌肉記憶。",
-        retest_target: "下次重測目標：連續 3 球維持目前節奏比與收桿站定。",
-        confidence: 0.92,
-      });
-    }
-
-    return diffs.slice(0, 2);
-  }, [swing?.action_differences, swing?.subscores, swing?.start_ms, swing?.end_ms, eventMap]);
-
-  // 深入分析此差異 (Vision AI 解讀)
   const handleRequestDeepInsight = async (diffId: string) => {
     setAnalyzingDiffId(diffId);
     try {
@@ -536,11 +445,15 @@ export default function SwingDetailPage() {
               playsInline
               preload="auto"
               crossOrigin="anonymous"
-              src={`${timeline?.stream_url ?? `/api/videos/${swing.video_id}/stream`}#t=${(swing.start_ms / 1000).toFixed(2)},${(
+              onError={() => { if (evidenceQuery !== null) setEvidenceError("此瀏覽器無法播放原片。可返回單球播放預覽。"); }}
+              src={evidenceQuery !== null ? timeline?.stream_url : `${timeline?.stream_url ?? `/api/videos/${swing.video_id}/stream`}#t=${(swing.start_ms / 1000).toFixed(2)},${(
                 swing.end_ms / 1000
               ).toFixed(2)}`}
               className="aspect-video w-full"
             />
+            {evidenceQuery !== null && evidenceError && <p role="alert" className="relative z-10 bg-black p-3 text-sm text-amber-200">
+              {evidenceError} <Link href={`/swings/${swingId}`} className="underline">返回單球播放</Link>
+            </p>}
             {/* 全新 CleanMotionOverlay 獨立渲染器 */}
             <CleanMotionOverlay
               videoRef={videoRef}
@@ -820,7 +733,7 @@ export default function SwingDetailPage() {
               </span>
             </div>
             <p className="text-xs text-gray-400 leading-relaxed">
-              根據本球 2D 骨架關鍵影格與時間碼幾何指標，提煉最顯著之 1~2 項具體動作差異，可直接跳轉影格比對。
+              {actionDifferences.length ? "點選影格，核對這次量測的動作差異。" : "這一球目前沒有足夠證據指出需要調整的動作。"}
             </p>
 
             <div className="space-y-3 pt-1">
@@ -986,7 +899,7 @@ export default function SwingDetailPage() {
 
             {cov.isInsufficient && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200">
-                此球有效 2D 指標權重覆蓋率低於 70%，系統依誠實門檻不輸出綜合總分 (overall_score = null)，僅顯示已觀測之單項指標。
+                {swing.label !== "valid_swing" || swing.review_status === "needs_review" ? "此片段的分類或影像證據未達評分條件。" : "此球目前無法可靠評分，請核對事件與可見的分項。"}
               </div>
             )}
 

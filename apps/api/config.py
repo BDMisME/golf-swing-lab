@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     rq_job_timeout_sec: int = 3600
     pose_backend: str = "yolov8x-pose"
     analysis_model_version: str = "pose-v1"
-    scoring_version: str = "score-v2.2"
+    scoring_version: str = "score-v2.3"
     data_retention_days: int = 30
 
     llm_provider: str = "none"
@@ -152,7 +152,7 @@ class Settings(BaseSettings):
     @classmethod
     def current_scoring_version(cls, value: str) -> str:
         # 舊環境設定不能讓新版公式以舊版號寫入。歷史資料保持原有版本。
-        return "score-v2.2" if value in {"score-v1", "score-v2", "score-v2.1"} else value
+        return "score-v2.3" if value in {"score-v1", "score-v2", "score-v2.1", "score-v2.2"} else value
 
     @property
     def cors_origins(self) -> list[str]:
