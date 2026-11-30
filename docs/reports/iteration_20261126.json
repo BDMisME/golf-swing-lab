@@ -1,0 +1,135 @@
+{
+  "tested_on": "2026-11-26",
+  "base_commit": "103c66c",
+  "score_version": "score-v2.3",
+  "coach_provider": "none",
+  "browser": "Chrome, Next.js production build, local API and inline Worker",
+  "viewport": [
+    390,
+    844
+  ],
+  "dataset_role": "development_set",
+  "original_audit": "product_audit_20261123.json",
+  "pose_weights_sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+  "real_session": {
+    "first_screen_button_y": 408,
+    "button_height": 44,
+    "viewport_width": 390,
+    "segment_sequence": 5,
+    "event_ms": 51898,
+    "source_pts_us": 51898333,
+    "presented_pts_us": 51898333,
+    "paused": true,
+    "decoded_dimensions": [
+      1080,
+      1920
+    ],
+    "correct_video": true,
+    "personal_tempo": {
+      "club": "7I",
+      "current": {
+        "count": 10,
+        "median": 1.5,
+        "minimum": 0.82,
+        "maximum": 2.26
+      },
+      "prior": {
+        "count": 0,
+        "median": null,
+        "minimum": null,
+        "maximum": null
+      }
+    },
+    "export_duration_seconds": 9.933333,
+    "export_request_sequences": [
+      11,
+      2,
+      5
+    ],
+    "candidate_empty": true,
+    "report_retry_after_503": true
+  },
+  "controlled_two_video_session": {
+    "first_screen_button_y": 408,
+    "button_height": 44,
+    "viewport_width": 390,
+    "segment_sequence": 1,
+    "event_ms": 2210,
+    "source_pts_us": 2200000,
+    "presented_pts_us": 2200000,
+    "paused": true,
+    "decoded_dimensions": [
+      180,
+      320
+    ],
+    "correct_video": true,
+    "personal_tempo": {
+      "club": "6I",
+      "current": {
+        "count": 3,
+        "median": 2.0,
+        "minimum": 2.0,
+        "maximum": 2.0
+      },
+      "prior": {
+        "count": 0,
+        "median": null,
+        "minimum": null,
+        "maximum": null
+      }
+    },
+    "manual_created_in_selected_video": true
+  },
+  "viewports": {
+    "320": {
+      "document_width": 320,
+      "height": 700,
+      "button_bottom": 482
+    },
+    "360": {
+      "document_width": 360,
+      "height": 780,
+      "button_bottom": 482
+    },
+    "390": {
+      "document_width": 390,
+      "height": 844,
+      "button_bottom": 452
+    },
+    "1440": {
+      "document_width": 1440,
+      "height": 900,
+      "button_bottom": 373.25
+    }
+  },
+  "real_relabel_to_practice": {
+    "initial_valid_count": 12,
+    "segments": 14,
+    "candidate_count": 2,
+    "old_score": 70.8,
+    "new_score": null,
+    "excluded_from_ranking_and_focus": true,
+    "returned_differences": 0,
+    "visible_empty_explanation": true,
+    "tempo_sample_count_before": 10,
+    "tempo_sample_count_after": 9
+  },
+  "tests": {
+    "python_sqlite_and_analysis": {
+      "passed": 128,
+      "skipped": 33
+    },
+    "postgres_and_redis": {
+      "passed": 28
+    },
+    "vitest": {
+      "passed": 13
+    }
+  },
+  "not_validated": [
+    "independent_holdout",
+    "iphone_safari_long_recording",
+    "voiceover",
+    "amateur_training_outcomes"
+  ]
+}

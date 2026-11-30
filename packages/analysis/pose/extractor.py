@@ -48,6 +48,8 @@ class FramePoseResult:
     camera_motion: float = 0.0
     source: str = "mediapipe-pose-v1"
     flags: list[str] = field(default_factory=list)
+    image_width: int | None = None
+    image_height: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +62,8 @@ class FramePoseResult:
             "sharpness": round(self.sharpness, 2),
             "camera_motion": round(self.camera_motion, 4),
             "source": self.source,
+            "image_width": self.image_width,
+            "image_height": self.image_height,
             "flags": self.flags,
             "landmarks": {
                 k: {
@@ -88,7 +92,8 @@ class VideoQualitySummary:
 class PoseExtractor:
     """結合 Google MediaPipe Pose Landmarker 與畫質/多人物/色塊標記檢測之 2D 關鍵點抽取器。"""
 
-    def __init__(self, model_path: Path | None = None) -> None:
+    def __init__(self, model_path: Path | None = None, *, allow_synthetic_rig: bool = False) -> None:
+        self.allow_synthetic_rig = allow_synthetic_rig
         asset = model_path or MODEL_PATH
         self._detector: Any = None
         if asset.exists():
@@ -245,7 +250,7 @@ class PoseExtractor:
                         lm = primary[idx]
                         vis = float(getattr(lm, "visibility", 0.0) or 0.0)
                         pres = float(getattr(lm, "presence", 0.0) or 0.0)
-                        conf = max(vis, pres) if (vis > 0 or pres > 0) else 0.75
+                        conf = min(vis, pres)
                         landmarks[name] = Landmark2D(
                             x=float(np.clip(lm.x, 0.0, 1.0)),
                             y=float(np.clip(lm.y, 0.0, 1.0)),
@@ -253,7 +258,10 @@ class PoseExtractor:
                         )
 
         # 檢查是否為帶有完整 6 色校正標記之合成測試影片 (Synthetic Rig)
-        syn_landmarks, syn_persons, syn_flags = self._detect_synthetic_color_rig(frame_bgr, brightness)
+        syn_landmarks, syn_persons, syn_flags = (
+            self._detect_synthetic_color_rig(frame_bgr, brightness)
+            if self.allow_synthetic_rig else ({}, 0, [])
+        )
         if len(syn_landmarks) >= 10:
             landmarks = syn_landmarks
             person_count = max(person_count, syn_persons)
@@ -308,6 +316,8 @@ class PoseExtractor:
                 camera_motion=camera_motion,
                 source=source,
                 flags=flags,
+                image_width=frame_bgr.shape[1],
+                image_height=frame_bgr.shape[0],
             ),
             gray,
             wrist_pos,

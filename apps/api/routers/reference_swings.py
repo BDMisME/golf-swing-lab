@@ -5,12 +5,9 @@ apps/api/routers/reference_swings.py — 完整球桿專業示範揮桿資料庫
 import hashlib
 import json
 import logging
-import math
-import os
-import shutil
 import uuid
 import tempfile
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,15 +23,15 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, desc, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from apps.api.auth import get_current_user
+from apps.api.auth import APIError, get_current_user, require_admin
 from apps.api.config import get_settings
 from apps.api.db import get_db
 from apps.api.models import ReferenceSwing, User, utcnow
+from apps.api.services.media import stream_media
 from packages.analysis.detection.scanner import CoarseToFineDetector
 from packages.storage.s3_client import get_storage_service
 
@@ -420,8 +417,8 @@ def get_reference_swing_by_id(
 def stream_reference_swing(
     reference_id: str,
     range: str | None = Header(None),
-    token: str | None = Query(None),
     db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
 ):
     """
     示範影片串流端點，完整支援 HTTP 206 Partial Content Range 請求。
@@ -441,52 +438,12 @@ def stream_reference_swing(
     total_size = int(head.get("size_bytes") or head.get("ContentLength") or 0)
     content_type = head.get("content_type") or "video/mp4"
 
-    # 處理 HTTP Range 標頭
-    start_byte = 0
-    end_byte = total_size - 1
-
-    if range and range.startswith("bytes="):
-        range_val = range.replace("bytes=", "").strip()
-        parts = range_val.split("-")
-        if parts[0]:
-            start_byte = int(parts[0])
-        if len(parts) > 1 and parts[1]:
-            end_byte = int(parts[1])
-
-    if start_byte >= total_size:
-        return Response(status_code=416, headers={"Content-Range": f"bytes */{total_size}"})
-
-    end_byte = min(end_byte, total_size - 1)
-    chunk_len = end_byte - start_byte + 1
-
-    obj = storage.get_object_range(ref.storage_key, start_byte, end_byte)
-    body = obj["body"]
-    if hasattr(body, "iter_chunks"):
-        stream_generator = body.iter_chunks(chunk_size=256 * 1024)
-    elif hasattr(body, "iter_lines"):
-        stream_generator = body.iter_lines()
-    elif callable(body):
-        stream_generator = body()
-    else:
-        stream_generator = body
-
-    headers = {
-        "Content-Range": f"bytes {start_byte}-{end_byte}/{total_size}",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(chunk_len),
-        "Content-Type": content_type,
-        "Cache-Control": "public, max-age=86400",
-    }
-    status_code = status.HTTP_206_PARTIAL_CONTENT if range else status.HTTP_200_OK
-    return StreamingResponse(stream_generator, status_code=status_code, headers=headers)
+    return stream_media(storage, ref.storage_key, total_size, content_type, range)
 
 
 # 安全允許匯入的目錄白名單
 ALLOWED_IMPORT_DIRS = [
-    (Path(__file__).resolve().parent.parent.parent.parent / "assets").resolve(),
-    (Path(__file__).resolve().parent.parent.parent.parent / "storage_data").resolve(),
-    (Path(__file__).resolve().parent.parent.parent.parent / "tests" / "fixtures").resolve(),
-    (Path.home() / ".golfswinglab").resolve(),
+    (Path.home() / ".golfswinglab" / "reference_imports").resolve(),
 ]
 
 
@@ -505,7 +462,7 @@ def _is_path_allowed(target_path: Path) -> bool:
 def import_local_reference_swing(
     payload: ImportLocalReferenceRequest,
     db: Session = Depends(get_db),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_admin),
 ):
     """
     從本機受信任目錄匯入示範影片：
@@ -515,6 +472,8 @@ def import_local_reference_swing(
     4. 事件時間碼真實性：未提供時標記 needs_calibration，嚴禁百分比捏造
     5. 標註為 community_reference 與 unverified
     """
+    if get_settings().app_env == "production":
+        raise APIError(404, "LOCAL_IMPORT_DISABLED", "此環境未開放本機路徑匯入")
     if payload.club_type not in ALL_CLUB_TYPES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -531,7 +490,7 @@ def import_local_reference_swing(
     if not _is_path_allowed(file_path):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"安全限制：檔案路徑不在允許的白名單目錄內。允許目錄包含 assets/, storage_data/, ~/.golfswinglab/",
+            detail="安全限制：檔案路徑不在允許的白名單目錄內。允許目錄包含 assets/, storage_data/, ~/.golfswinglab/",
         )
 
     ext = file_path.suffix.lower()
@@ -580,7 +539,7 @@ def import_local_reference_swing(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"無法使用 ffprobe 解析影片真實元數據: {exc}",
-        )
+        ) from exc
 
     # 存入 Storage (串流方式，避免 OOM)
     storage = get_storage_service()
@@ -650,7 +609,7 @@ def update_reference_swing(
     reference_id: str,
     payload: UpdateReferenceRequest,
     db: Session = Depends(get_db),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_admin),
 ):
     """手動更新示範揮桿的時間碼、校正參數、授權或預設設定。"""
     ref = db.get(ReferenceSwing, reference_id)
@@ -699,7 +658,7 @@ def update_reference_swing(
 def delete_reference_swing(
     reference_id: str,
     db: Session = Depends(get_db),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_admin),
 ):
     """移除示範揮桿影片。"""
     ref = db.get(ReferenceSwing, reference_id)
@@ -723,7 +682,7 @@ async def upload_reference_swing(
     notes: str = Form(""),
     is_default: bool = Form(True),
     db: Session = Depends(get_db),
-    _user: User = Depends(get_current_user),
+    _user: User = Depends(require_admin),
 ):
     """
     直接上傳示範影片檔案：
@@ -791,7 +750,7 @@ async def upload_reference_swing(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"無法使用 ffprobe 解析上傳影片元數據: {exc}",
-        )
+        ) from exc
 
     storage = get_storage_service()
     ref_id = str(uuid.uuid4())

@@ -1,9 +1,19 @@
 import math
-from dataclasses import dataclass, field
-from typing import Any
+from typing import TypedDict
 
 import numpy as np
 
+
+class _RealignCandidate(TypedDict):
+    cand: int
+    score: float
+    cand_zc: bool
+    has_accel: bool
+    tie_key: tuple[float, int, float]
+
+from packages.analysis.events.geometry import _get_lm_xyv, _midpoint
+from packages.analysis.events.observable_metrics import compute_observable_metrics as compute_observable_metrics
+from packages.analysis.events.types import DetectedEvent as DetectedEvent, SwingHypothesis as SwingHypothesis
 from packages.analysis.pose.extractor import FramePoseResult
 
 SWING_STATES = (
@@ -17,152 +27,6 @@ SWING_STATES = (
     "FOLLOW_THROUGH",
     "FINISH",
 )
-
-
-@dataclass
-class DetectedEvent:
-    event_name: str
-    time_ms: int
-    confidence: float
-    detection_source: str = "model"
-    model_version: str = "pose-v2"
-    rationale: str = ""
-    uncertainty_ms: int = 33
-    detection_sources: list[str] = field(default_factory=list)
-    sampling_resolution_ms: int = 33
-    event_timing_error_ms: float | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "event_name": self.event_name,
-            "time_ms": self.time_ms,
-            "confidence": round(self.confidence, 3),
-            "detection_source": self.detection_source,
-            "model_version": self.model_version,
-            "rationale": self.rationale,
-            "uncertainty_ms": self.uncertainty_ms,
-            "detection_sources": self.detection_sources,
-            "sampling_resolution_ms": self.sampling_resolution_ms,
-            "event_timing_error_ms": self.event_timing_error_ms,
-        }
-
-
-@dataclass
-class SwingHypothesis:
-    hypothesis_id: str
-    top_idx: int
-    downswing_idx: int
-    impact_idx: int
-    addr_idx: int
-    takeaway_idx: int
-    follow_idx: int
-    finish_idx: int
-    top_ms: int
-    impact_ms: int
-    addr_ms: int
-    downswing_ms: int
-    backswing_ms: int
-    stroke_amplitude: float
-    downswing_speed_peak: float
-    decel_at_impact: float
-    follow_amplitude: float
-    finish_hold_ms: int
-    readdress_calm_ratio: float
-    audio_transient_ms: int | None
-    audio_diff_ms: float | None
-    audio_score: float
-    ball_strike_applied: bool
-    kinematic_score: float
-    follow_through_score: float
-    total_score: float
-    supporting_evidence: list[str] = field(default_factory=list)
-    opposing_evidence: list[str] = field(default_factory=list)
-    is_ambiguous: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "hypothesis_id": self.hypothesis_id,
-            "top_ms": self.top_ms,
-            "impact_ms": self.impact_ms,
-            "addr_ms": self.addr_ms,
-            "downswing_ms": self.downswing_ms,
-            "backswing_ms": self.backswing_ms,
-            "stroke_amplitude": round(self.stroke_amplitude, 4),
-            "downswing_speed_peak": round(self.downswing_speed_peak, 6),
-            "decel_at_impact": round(self.decel_at_impact, 6),
-            "follow_amplitude": round(self.follow_amplitude, 4),
-            "finish_hold_ms": self.finish_hold_ms,
-            "readdress_calm_ratio": round(self.readdress_calm_ratio, 4),
-            "audio_transient_ms": self.audio_transient_ms,
-            "audio_diff_ms": round(self.audio_diff_ms, 1) if self.audio_diff_ms is not None else None,
-            "total_score": round(self.total_score, 2),
-            "supporting_evidence": self.supporting_evidence,
-            "opposing_evidence": self.opposing_evidence,
-            "is_ambiguous": self.is_ambiguous,
-        }
-
-
-def _get_lm_xyv(lm: Any) -> tuple[float, float, float] | None:
-    if lm is None:
-        return None
-    if isinstance(lm, dict):
-        return (float(lm["x"]), float(lm["y"]), float(lm.get("visibility", 0.0)))
-    return (float(lm.x), float(lm.y), float(getattr(lm, "visibility", 0.0)))
-
-
-def _midpoint(
-    frame: FramePoseResult, left_key: str, right_key: str
-) -> tuple[float, float, float] | None:
-    """
-    計算左右關鍵點之中點，採用平滑可見度加權融合 (Visibility-Weighted Blending)。
-    在 DTL (Down-The-Line) 視角中，單側肢體常被身體遮擋；
-    若單側可見度極低而另一側清晰，嚴禁等權重平均（防止垃圾座標拉偏真實肢體），
-    並以平滑權重無縫過渡，徹底消除單幀遮擋跳動。
-    """
-    l_xyv = _get_lm_xyv(frame.landmarks.get(left_key))
-    r_xyv = _get_lm_xyv(frame.landmarks.get(right_key))
-    if not l_xyv and not r_xyv:
-        return None
-    if l_xyv and not r_xyv:
-        return l_xyv if l_xyv[2] >= 0.25 else None
-    if r_xyv and not l_xyv:
-        return r_xyv if r_xyv[2] >= 0.25 else None
-
-    # l_xyv 與 r_xyv 均存在
-    assert l_xyv is not None and r_xyv is not None
-    l_vis = l_xyv[2]
-    r_vis = r_xyv[2]
-    if l_vis < 0.20 and r_vis < 0.20:
-        return None
-
-    # 若一側可見度極高且另一側極低，完全以清晰側為準
-    if r_vis >= 0.45 and l_vis < 0.25:
-        return r_xyv
-    if l_vis >= 0.45 and r_vis < 0.25:
-        return l_xyv
-
-    # 否則使用可見度平滑加權融合
-    w_l = max(0.01, l_vis - 0.15)
-    w_r = max(0.01, r_vis - 0.15)
-    total_w = w_l + w_r
-    merged_x = (l_xyv[0] * w_l + r_xyv[0] * w_r) / total_w
-    merged_y = (l_xyv[1] * w_l + r_xyv[1] * w_r) / total_w
-    merged_vis = (l_vis * w_l + r_vis * w_r) / total_w
-    return (merged_x, merged_y, merged_vis)
-
-
-def _spine_angle_deg(frame: FramePoseResult) -> tuple[float | None, float]:
-    """計算 2D DTL 影像中肩中心與髖中心連線相對於垂直線之前傾角度（度）。"""
-    sh = _midpoint(frame, "left_shoulder", "right_shoulder")
-    hp = _midpoint(frame, "left_hip", "right_hip")
-    if not sh or not hp:
-        return None, 0.0
-    dx = sh[0] - hp[0]
-    dy = hp[1] - sh[1]
-    if abs(dy) < 1e-4:
-        return None, 0.0
-    angle = math.degrees(math.atan2(abs(dx), max(1e-4, dy)))
-    return angle, min(sh[2], hp[2])
 
 
 class SwingPhaseStateMachine:
@@ -207,7 +71,7 @@ class SwingPhaseStateMachine:
         max_sub_y = max(sub_ys)
         y_span = max(1e-3, max_sub_y - min_sub_y)
 
-        candidates_evaluated = []
+        candidates_evaluated: list[_RealignCandidate] = []
         for c in win_cands:
             h_raw = (max_sub_y - wrist_ys[c]) / y_span
             # 幾何高度平滑飽和：頂部 15% 區間內高度平坦飽和 (滿分 2.5)，防止微米級高度差異壓制下桿發動轉折
@@ -336,39 +200,40 @@ class SwingPhaseStateMachine:
                             n=n,
                         )
                     )
-                    sub_ys = [wrist_ys[i] for i in win_cands]
-                    min_sub_y = min(sub_ys)
-                    max_sub_y = max(sub_ys)
-                    y_span = max(1e-3, max_sub_y - min_sub_y)
+                    if best_cand is not None:
+                        sub_ys = [wrist_ys[i] for i in win_cands]
+                        min_sub_y = min(sub_ys)
+                        max_sub_y = max(sub_ys)
+                        y_span = max(1e-3, max_sub_y - min_sub_y)
 
-                    stroke_height = wrist_ys[impact_idx] - wrist_ys[best_cand]
-                    full_amp = max(wrist_ys) - min(wrist_ys)
-                    cand_h_ratio = (max_sub_y - wrist_ys[best_cand]) / y_span
-                    kinematic_confirmed = best_cand_has_zc or (cand_h_ratio >= 0.85 and best_cand_has_accel)
-                    if (stroke_height >= 0.08 or stroke_height >= 0.35 * full_amp) and (kinematic_confirmed or has_audio or has_ball):
-                        top_idx = best_cand
-                        if "pre_impact_kinematic_realigned" not in t_sources:
-                            t_sources.append("pre_impact_kinematic_realigned")
+                        stroke_height = wrist_ys[impact_idx] - wrist_ys[best_cand]
+                        full_amp = max(wrist_ys) - min(wrist_ys)
+                        cand_h_ratio = (max_sub_y - wrist_ys[best_cand]) / y_span
+                        kinematic_confirmed = best_cand_has_zc or (cand_h_ratio >= 0.85 and best_cand_has_accel)
+                        if (stroke_height >= 0.08 or stroke_height >= 0.35 * full_amp) and (kinematic_confirmed or has_audio or has_ball):
+                            top_idx = best_cand
+                            if "pre_impact_kinematic_realigned" not in t_sources:
+                                t_sources.append("pre_impact_kinematic_realigned")
 
-                        addr_cands = [
-                            i for i in range(top_idx)
-                            if (times[top_idx] - 1500) <= times[i] <= (times[top_idx] - 250)
-                        ]
-                        if addr_cands:
-                            new_addr = max(addr_cands, key=lambda i: wrist_ys[i] - speed[i] * 50.0)
-                            addr_idx = new_addr
-                        else:
-                            addr_idx = max(0, top_idx - max(2, int(0.20 * n)))
+                            addr_cands = [
+                                i for i in range(top_idx)
+                                if (times[top_idx] - 1500) <= times[i] <= (times[top_idx] - 250)
+                            ]
+                            if addr_cands:
+                                new_addr = max(addr_cands, key=lambda i: wrist_ys[i] - speed[i] * 50.0)
+                                addr_idx = new_addr
+                            else:
+                                addr_idx = max(0, top_idx - max(2, int(0.20 * n)))
 
-                        amp = wrist_ys[addr_idx] - wrist_ys[top_idx]
-                        takeaway_target_y = wrist_ys[addr_idx] - 0.22 * max(0.02, amp)
-                        new_take = addr_idx + 1
-                        for k in range(addr_idx + 1, top_idx):
-                            if wrist_ys[k] <= takeaway_target_y:
-                                new_take = k
-                                break
-                        takeaway_idx = min(top_idx, new_take)
-                        has_anomaly = False
+                            amp = wrist_ys[addr_idx] - wrist_ys[top_idx]
+                            takeaway_target_y = wrist_ys[addr_idx] - 0.22 * max(0.02, amp)
+                            new_take = addr_idx + 1
+                            for k in range(addr_idx + 1, top_idx):
+                                if wrist_ys[k] <= takeaway_target_y:
+                                    new_take = k
+                                    break
+                            takeaway_idx = min(top_idx, new_take)
+                            has_anomaly = False
             else:
                 post_cands = [
                     i for i in range(top_idx + 1, n)
@@ -434,7 +299,6 @@ class SwingPhaseStateMachine:
         if n < 5:
             return []
 
-        y_40 = float(np.percentile(wrist_ys, 40))
         spd_40 = float(np.percentile(speed, 40)) if len(speed) > 0 else 0.0005
         max_speed = float(np.max(speed)) if len(speed) > 0 else 1.0
 
@@ -1118,312 +982,12 @@ class SwingPhaseStateMachine:
         )
         if is_walking_or_other:
             label = "walking"
+        elif best_h.stroke_amplitude < 0.035 and best_h.follow_amplitude < 0.035:
+            # 微小往返或放下球桿不足以證明完成空揮，保留候選供人工核對。
+            label = "swing_candidate"
         elif is_practice:
             label = "practice_swing"
         else:
             label = "valid_swing"
 
         return events, state_trace, label
-
-
-def compute_observable_metrics(
-    frames: list[FramePoseResult],
-    events: list[DetectedEvent],
-    model_version: str = "pose-v2",
-    event_frames: dict[str, FramePoseResult] | None = None,
-) -> list[dict[str, Any]]:
-    """
-    依據可見 2D 關鍵點與階段事件計算可追溯之 DTL 動作指標。
-    若特定階段關鍵點缺失或信心度 < 0.50，該指標設為 value=None 並誠實標記，絕不捏造數值。
-    支援優先使用局部高 FPS 精修之真實影格 (event_frames)。
-    若時序存在異常 (unreliable)，節奏與下桿時間明確設為 value=None，絕不虛構分數。
-    """
-    if not frames or not events:
-        return []
-
-    event_map = {e.event_name: e.time_ms for e in events}
-
-    def get_event_frame(ev_name: str) -> tuple[FramePoseResult | None, int]:
-        """優先使用精修影格，否則使用最近影格，並回傳影格與時間偏差 (ms)。"""
-        if event_frames and ev_name in event_frames:
-            ef = event_frames[ev_name]
-            target_t = event_map.get(ev_name)
-            delta = abs(ef.time_ms - target_t) if target_t is not None else 0
-            return ef, delta
-        target_t = event_map.get(ev_name)
-        if target_t is None:
-            return None, 0
-        nf = min(frames, key=lambda f: abs(f.time_ms - target_t))
-        return nf, abs(nf.time_ms - target_t)
-
-    f_addr, _ = get_event_frame("address")
-    f_take, _ = get_event_frame("takeaway")
-    f_back, _ = get_event_frame("backswing")
-    f_top, _ = get_event_frame("top")
-    f_down, _ = get_event_frame("downswing")
-    f_imp, _ = get_event_frame("impact_estimated")
-    f_fin, _ = get_event_frame("finish")
-
-    metrics: list[dict[str, Any]] = []
-
-    # 1. 軀幹前傾穩定 (spine_tilt_delta_deg)
-    angle_addr, conf_addr = _spine_angle_deg(f_addr) if f_addr else (None, 0.0)
-    angle_imp, conf_imp = _spine_angle_deg(f_imp) if f_imp else (None, 0.0)
-    if angle_addr is not None and angle_imp is not None and min(conf_addr, conf_imp) >= 0.50:
-        spine_delta = abs(angle_imp - angle_addr)
-        metrics.append(
-            {
-                "metric_key": "spine_tilt_address_deg",
-                "value": round(angle_addr, 2),
-                "unit": "deg_2d",
-                "confidence": round(conf_addr, 3),
-                "source": model_version,
-                "observability": "observed_2d",
-            }
-        )
-        metrics.append(
-            {
-                "metric_key": "spine_tilt_impact_deg",
-                "value": round(angle_imp, 2),
-                "unit": "deg_2d",
-                "confidence": round(conf_imp, 3),
-                "source": model_version,
-                "observability": "observed_2d",
-            }
-        )
-        metrics.append(
-            {
-                "metric_key": "spine_tilt_delta_deg",
-                "value": round(spine_delta, 2),
-                "unit": "deg_2d",
-                "confidence": round(min(conf_addr, conf_imp), 3),
-                "source": model_version,
-                "observability": "observed_2d",
-            }
-        )
-    else:
-        metrics.append(
-            {
-                "metric_key": "spine_tilt_delta_deg",
-                "value": None,
-                "unit": "deg_2d",
-                "confidence": 0.0,
-                "source": model_version,
-                "observability": "observed_2d",
-            }
-        )
-
-    # 2. 頭部相對位移 (head_displacement_ratio)
-    head_ratio: float | None = None
-    head_conf = 0.0
-    if f_addr and f_imp and "nose" in f_addr.landmarks:
-        sh = _midpoint(f_addr, "left_shoulder", "right_shoulder")
-        hp = _midpoint(f_addr, "left_hip", "right_hip")
-        torso_len = math.hypot(sh[0] - hp[0], sh[1] - hp[1]) if (sh and hp) else 0.22
-        torso_len = max(0.08, torso_len)
-        addr_nose = _get_lm_xyv(f_addr.landmarks.get("nose"))
-        if addr_nose:
-            max_disp = 0.0
-            vis_vals = [addr_nose[2]]
-            for fr in frames:
-                if f_addr.time_ms <= fr.time_ms <= f_imp.time_ms and "nose" in fr.landmarks:
-                    n_lm = _get_lm_xyv(fr.landmarks.get("nose"))
-                    if n_lm and n_lm[2] >= 0.50:
-                        d = math.hypot(n_lm[0] - addr_nose[0], n_lm[1] - addr_nose[1]) / torso_len
-                        max_disp = max(max_disp, d)
-                        vis_vals.append(n_lm[2])
-            if len(vis_vals) >= 2 and min(vis_vals) >= 0.50:
-                head_ratio = round(max_disp, 4)
-                head_conf = round(float(np.mean(vis_vals)), 3)
-
-    metrics.append(
-        {
-            "metric_key": "head_displacement_ratio",
-            "value": head_ratio,
-            "unit": "torso_ratio",
-            "confidence": head_conf,
-            "source": model_version,
-            "observability": "observed_2d",
-        }
-    )
-
-    # 3. 手部上下桿路徑平面差距 (單球 single_swing_plane_gap_ratio) 與相容指標 (hand_path_deviation_ratio)
-    plane_gap: float | None = None
-    plane_conf = 0.0
-    if f_back and f_down:
-        w_back = _midpoint(f_back, "left_wrist", "right_wrist")
-        w_down = _midpoint(f_down, "left_wrist", "right_wrist")
-        if w_back and w_down and min(w_back[2], w_down[2]) >= 0.50:
-            plane_gap = round(math.hypot(w_back[0] - w_down[0], (w_back[1] - w_down[1]) * 0.5), 4)
-            plane_conf = round(min(w_back[2], w_down[2]), 3)
-
-    metrics.append(
-        {
-            "metric_key": "single_swing_plane_gap_ratio",
-            "value": plane_gap,
-            "unit": "ratio",
-            "confidence": plane_conf,
-            "source": model_version,
-            "observability": "observed_2d",
-        }
-    )
-    metrics.append(
-        {
-            "metric_key": "hand_path_deviation_ratio",
-            "value": plane_gap,
-            "unit": "ratio",
-            "confidence": plane_conf,
-            "source": model_version,
-            "observability": "observed_2d",
-        }
-    )
-
-    # 4. 上下桿節奏比 (backswing_downswing_ratio) 與 P0-3 異常時序保護
-    top_ev = next((e for e in events if e.event_name == "top"), None)
-    imp_ev = next((e for e in events if "impact" in e.event_name), None)
-    takeaway_ev = next((e for e in events if e.event_name == "takeaway"), None)
-    addr_ev = next((e for e in events if e.event_name == "address"), None)
-    start_ev = takeaway_ev or addr_ev
-
-    is_timing_anomalous = False
-    if top_ev and imp_ev:
-        cur_ds = imp_ev.time_ms - top_ev.time_ms
-        if cur_ds < 180 or cur_ds > 650:
-            is_timing_anomalous = True
-        if "timing_anomaly_detected" in top_ev.detection_sources or "timing_anomaly_detected" in imp_ev.detection_sources:
-            is_timing_anomalous = True
-
-    if is_timing_anomalous or not (start_ev and top_ev and imp_ev):
-        metrics.append(
-            {
-                "metric_key": "backswing_ms",
-                "value": None,
-                "unit": "ms",
-                "confidence": 0.0,
-                "source": model_version,
-                "observability": "estimated",
-                "details": {"reason": "揮桿時序異常或不可靠，依誠信原則不予評分", "unreliable": True},
-            }
-        )
-        metrics.append(
-            {
-                "metric_key": "downswing_ms",
-                "value": None,
-                "unit": "ms",
-                "confidence": 0.0,
-                "source": model_version,
-                "observability": "estimated",
-                "details": {"reason": "揮桿時序異常或不可靠，依誠信原則不予評分", "unreliable": True},
-            }
-        )
-        metrics.append(
-            {
-                "metric_key": "backswing_downswing_ratio",
-                "value": None,
-                "unit": "ratio",
-                "confidence": 0.0,
-                "source": model_version,
-                "observability": "estimated",
-                "details": {"reason": "揮桿時序異常或不可靠，依誠信原則不予評分", "unreliable": True},
-            }
-        )
-    else:
-        # 嚴格以 finalized event timestamps 計算時間型指標 (P0-B: 杜絕混用影格時間產生不同數值)
-        bs_ms = max(80, top_ev.time_ms - start_ev.time_ms)
-        ds_ms = max(60, imp_ev.time_ms - top_ev.time_ms)
-        tempo_ratio = round(bs_ms / float(ds_ms), 2)
-        tempo_conf = round(min(start_ev.confidence, top_ev.confidence, imp_ev.confidence), 3)
-
-        _, delta_start = get_event_frame("takeaway" if takeaway_ev else "address")
-        _, delta_top = get_event_frame("top")
-        _, delta_imp = get_event_frame("impact_estimated")
-
-        metrics.append(
-            {
-                "metric_key": "backswing_ms",
-                "value": float(bs_ms),
-                "unit": "ms",
-                "confidence": tempo_conf,
-                "source": model_version,
-                "observability": "estimated",
-                "details": {
-                    "event_start_ms": start_ev.time_ms,
-                    "event_top_ms": top_ev.time_ms,
-                    "frame_delta_ms": max(delta_start, delta_top),
-                },
-            }
-        )
-        metrics.append(
-            {
-                "metric_key": "downswing_ms",
-                "value": float(ds_ms),
-                "unit": "ms",
-                "confidence": tempo_conf,
-                "source": model_version,
-                "observability": "estimated",
-                "details": {
-                    "event_top_ms": top_ev.time_ms,
-                    "event_impact_ms": imp_ev.time_ms,
-                    "frame_delta_ms": max(delta_top, delta_imp),
-                },
-            }
-        )
-        metrics.append(
-            {
-                "metric_key": "backswing_downswing_ratio",
-                "value": tempo_ratio,
-                "unit": "ratio",
-                "confidence": tempo_conf,
-                "source": model_version,
-                "observability": "estimated",
-                "details": {
-                    "formula": "backswing_ms / downswing_ms",
-                    "backswing_ms": float(bs_ms),
-                    "downswing_ms": float(ds_ms),
-                },
-            }
-        )
-
-    # 5. 收桿姿勢穩定 (finish_hold_ms & finish_sway_ratio)
-    finish_hold: float | None = None
-    finish_sway: float | None = None
-    finish_conf = 0.0
-    if f_imp and f_fin:
-        post_frames = [
-            fr for fr in frames if fr.time_ms >= f_imp.time_ms and fr.pose_confidence >= 0.50
-        ]
-        if len(post_frames) >= 2:
-            finish_hold = float(max(100, post_frames[-1].time_ms - post_frames[0].time_ms))
-            hip_xs: list[float] = []
-            confs_fin: list[float] = []
-            for fr in post_frames:
-                hp = _midpoint(fr, "left_hip", "right_hip")
-                if hp:
-                    hip_xs.append(hp[0])
-                    confs_fin.append(hp[2])
-            if len(hip_xs) >= 2:
-                finish_sway = round(float(max(hip_xs) - min(hip_xs)), 4)
-                finish_conf = round(float(np.mean(confs_fin)), 3)
-
-    metrics.append(
-        {
-            "metric_key": "finish_hold_ms",
-            "value": finish_hold,
-            "unit": "ms",
-            "confidence": finish_conf,
-            "source": model_version,
-            "observability": "observed_2d",
-        }
-    )
-    metrics.append(
-        {
-            "metric_key": "finish_sway_ratio",
-            "value": finish_sway,
-            "unit": "ratio",
-            "confidence": finish_conf,
-            "source": model_version,
-            "observability": "observed_2d",
-        }
-    )
-
-    return metrics

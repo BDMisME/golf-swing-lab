@@ -11,6 +11,12 @@ class UserOut(BaseModel):
     email: str
     username: str
     role: str
+    can_review_golden: bool = False
+    can_import_local_reference: bool = False
+
+
+class AuthMeResponse(BaseModel):
+    user: UserOut
 
 
 class LoginResponse(BaseModel):
@@ -56,8 +62,8 @@ class UploadCompleteRequest(BaseModel):
 class CreateManualSwingRequest(BaseModel):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(gt=0)
-    label: str = Field(default="valid_swing")
-    ball_strike_status: str = Field(default="confirmed_strike")
+    label: str = Field(default="swing_candidate")
+    ball_strike_status: str = Field(default="strike_unknown")
     notes: str = Field(default="")
 
 
@@ -98,3 +104,4 @@ class UpdateSettingsRequest(BaseModel):
     llm_api_key: str | None = None
     llm_consent_frames: bool = False
     recalculate_session_id: str | None = None
+    recalculate_all: bool = False

@@ -4,78 +4,103 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+
+env:
+  SESSION_SECRET: ci-ephemeral-fixture-secret-only-2026
+  LLM_PROVIDER: none
+  ENABLE_EXTERNAL_LLM: "false"
+  STORAGE_PROVIDER: local
 
 jobs:
-  backend-and-analysis:
+  unit-and-sqlite:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: sqlite://
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libgl1 libegl1
+      - run: uv sync --locked --python 3.12
+      - run: npm --prefix apps/web ci
+      - run: |
+          uv run ruff check --select F,B,E7,E9 --ignore B008 apps packages tests/test_vnext_access.py tests/test_vnext_assisted_tracking.py
+          uv run mypy apps packages
+          uv run pytest -q tests/test_vnext*.py tests/test_coach_evidence_quality.py tests/test_storage_security_guards.py tests/test_offline_llm_guard.py tests/test_r3_verifiable_scoring.py tests/test_r4_dtl_algorithms.py tests/test_r5_personalized_coach.py tests/test_tracer_engines.py tests/test_tracer_contracts_and_math.py
+      - name: 驗證 API 契約與前端型別
+        run: |
+          uv run python -m packages.contracts.export_openapi
+          npm --prefix apps/web run contracts:generate
+          git diff --exit-code -- packages/contracts/openapi.json packages/contracts/generated.ts
+      - name: 檢查現有 API 操作
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE_SHA:packages/contracts/openapi.json" > /tmp/gsl-base-openapi.json
+          uv run python -m packages.contracts.check_api_surface /tmp/gsl-base-openapi.json packages/contracts/openapi.json
+      - run: |
+          npm --prefix apps/web run lint
+          npm --prefix apps/web test
+          npm --prefix apps/web run build
+
+  docker-integration:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+psycopg://gsl:gsl_ci_database@127.0.0.1:25432/gsl_ci
+      REDIS_URL: redis://127.0.0.1:26379/0
+      LOCAL_STORAGE_DIR: /tmp/gsl-ci-media
+      GSL_POSTGRES_E2E: "1"
     services:
       postgres:
         image: postgres:16-alpine
         env:
           POSTGRES_USER: gsl
-          POSTGRES_PASSWORD: gsl_dev_password
-          POSTGRES_DB: golf_swing_lab
+          POSTGRES_PASSWORD: gsl_ci_database
+          POSTGRES_DB: gsl_ci
         ports:
           - 25432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 5
       redis:
         image: redis:7-alpine
         ports:
           - 26379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
-      minio:
-        image: minio/minio:RELEASE.2024-01-31T20-20-31Z
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libgl1 libegl1
+      - run: uv sync --locked --python 3.12
+      - name: 驗證 migration 往返
+        run: |
+          uv run alembic -c apps/api/alembic.ini upgrade head
+          uv run alembic -c apps/api/alembic.ini downgrade 0003_tracer_studio
+          uv run alembic -c apps/api/alembic.ini upgrade head
+      - run: |
+          uv run pytest -q tests/test_r1_r2_auth_and_models.py tests/test_r3_r4_upload_probe_and_worker.py tests/test_tracer_api_and_security.py tests/test_r13_golden_set_integrity.py tests/test_vnext_postgres_relay.py
+      - name: MinIO 分片、續傳與物件回收
         env:
-          MINIO_ROOT_USER: minioadmin
-          MINIO_ROOT_PASSWORD: minioadminpassword
-        ports:
-          - 29000:9000
-        options: >-
-          --entrypoint "sh"
-        args: -c "minio server /data --address ':9000'"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg libgl1
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
-      - name: Set up Python 3.12
-        run: uv python install 3.12 && uv sync --python 3.12
-      - name: Lint & Typecheck
+          GSL_MINIO_E2E: "1"
+          GSL_LONG_MEDIA_E2E: "1"
+          STORAGE_PROVIDER: s3
+          INLINE_WORKER_FALLBACK: "true"
+          S3_ENDPOINT_URL: http://127.0.0.1:29882
+          S3_INTERNAL_ENDPOINT_URL: http://127.0.0.1:29882
+          S3_ACCESS_KEY_ID: gsl_ci_storage
+          S3_SECRET_ACCESS_KEY: gsl_ci_storage_fixture
+          S3_BUCKET: gsl-ci-media
         run: |
-          uv run ruff check apps packages tests
-          uv run mypy apps packages
-      - name: Alembic Migrations Smoke
-        run: |
-          uv run alembic -c apps/api/alembic.ini upgrade head
-          uv run alembic -c apps/api/alembic.ini downgrade base
-          uv run alembic -c apps/api/alembic.ini upgrade head
-      - name: Automated Backend Tests
-        run: |
-          uv run pytest tests/test_r3_verifiable_scoring.py tests/test_r4_dtl_algorithms.py tests/test_r5_personalized_coach.py -v
-
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: "npm"
-          cache-dependency-path: apps/web/package-lock.json
-      - name: Install, Test & Build Web
-        working-directory: apps/web
-        run: |
-          npm ci
-          npm run lint
-          npm test
-          npm run build
+          docker build -f infra/docker/minio.Dockerfile -t gsl-minio-ci infra/docker
+          trap 'docker rm -f gsl-minio-ci' EXIT
+          docker run -d --name gsl-minio-ci -p 127.0.0.1:29882:9000 \
+            -e MINIO_ROOT_USER="$S3_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$S3_SECRET_ACCESS_KEY" \
+            gsl-minio-ci server /data
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:29882/minio/health/live
+          uv run pytest -q tests/test_vnext_media_completion.py
+          INLINE_WORKER_FALLBACK=false GSL_EXPORT_RACE_E2E=1 uv run pytest -q tests/test_vnext_export_race.py

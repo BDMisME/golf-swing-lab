@@ -1,5 +1,7 @@
 import json
 import logging
+import math
+from statistics import median
 from typing import Any, Protocol
 
 import httpx
@@ -19,6 +21,8 @@ class CoachObservation(BaseModel):
 
 
 class CoachDrill(BaseModel):
+    segment_id: str | None = None
+    time_ms: int | None = None
     focus_area: str
     action_cue: str
     drill_steps: str
@@ -77,143 +81,129 @@ FORBIDDEN_HALLUCINATION_TERMS = (
 )
 
 
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def coaching_eligible(swing: dict[str, Any]) -> bool:
+    quality = swing.get("quality_metadata") or {}
+    flags = set(swing.get("review_flags") or [])
+    return (
+        swing.get("label") == "valid_swing"
+        and swing.get("review_status") not in {"needs_review", "rejected"}
+        and not swing.get("unreliable_for_ranking")
+        and not quality.get("unreliable_for_ranking")
+        and not quality.get("is_ambiguous")
+        and not flags.intersection({"timing_anomaly", "candidate_ambiguous", "multi_person", "camera_motion", "low_confidence", "low_light"})
+    )
+
+
+def _reliable_subscore(value: dict[str, Any] | None) -> bool:
+    item = value or {}
+    confidence = _finite_number(item.get("confidence"))
+    score = _finite_number(item.get("score"))
+    return (score is not None and 0 <= score <= 100 and _finite_number(item.get("raw_value")) is not None
+            and confidence is not None and .65 <= confidence <= 1)
+
+
+def _evidence_time(swing: dict[str, Any], phase: str) -> int | None:
+    for event in swing.get("events") or []:
+        if event.get("event_name") == phase:
+            if "confidence" in event:
+                confidence = _finite_number(event["confidence"])
+                if confidence is None or not .65 <= confidence <= 1:
+                    return None
+            value = _finite_number(event.get("time_ms"))
+            return int(value) if value is not None and value >= 0 else None
+    key = {"top": "top_time_ms", "impact_estimated": "impact_time_ms", "finish": "finish_time_ms"}.get(phase)
+    value = _finite_number(swing.get(key)) if key else None
+    return int(value) if value is not None and value >= 0 else None
+
+
 class RuleBasedCoachProvider:
-    """
-    預設無金鑰規則式教練 (`LLM_PROVIDER=none`)。
-    完全不發送任何外網請求；依據客觀 2D 量測指標、時間碼與變異數產出繁體中文回饋與下次練習課表。
-    """
+    """依可靠 2D 證據選一項復查重點，離線提供可重測的練習。"""
 
     async def generate_feedback(
-        self,
-        session_summary: dict[str, Any],
-        swing_evidence: list[dict[str, Any]],
+        self, session_summary: dict[str, Any], swing_evidence: list[dict[str, Any]],
         keyframe_images: list[dict[str, Any]] | None = None,
     ) -> CoachReport:
-        valid_swings = [
-            s for s in swing_evidence if s.get("label") in ("valid_swing", "practice_swing")
-        ]
+        reliable = [s for s in swing_evidence if coaching_eligible(s)]
+        versions = {s.get("score_version") for s in reliable if s.get("score_version")}
+        comparable = reliable if len(versions) <= 1 else []
         observations: list[CoachObservation] = []
-        drills: list[CoachDrill] = []
-        uncertainties: list[str] = [
-            "2D 後方（DTL）單視角影像無法量測真實球飛行距離、球速、桿頭速度、桿面角與甜蜜點接觸品質。",
-            "疑似擊球時間（impact_estimated_ms）由手腕最低點與運動峰值推算，不等同雷達實測觸球。",
-        ]
-
-        if not valid_swings:
-            return CoachReport(
-                provider="none",
-                model="rule-coach-v1",
-                llm_enabled=False,
-                notice="進階 AI 教練尚未設定（目前使用內建規則式證據分析引擎，無需外部 API Key）。",
-                summary="本場次尚無通過覆蓋率門檻之有效揮桿可供建立趨勢，建議檢查拍攝光線與全身入鏡完整性。",
-                observations=[],
-                priority_fixes=[
-                    CoachDrill(
-                        focus_area="拍攝架設品質",
-                        action_cue="將 iPhone 固定於手部高度、正對目標線後方 2.5–3 公尺處",
-                        drill_steps="確認準備姿勢至收桿全身與球桿皆在畫面內，避免逆光或他人走入鏡頭。",
-                        target_metric="coverage >= 0.85",
-                    )
-                ],
-                uncertainties=uncertainties,
+        targets: list[tuple[float, CoachDrill]] = []
+        practice_count = sum(s.get("label") == "practice_swing" and s.get("review_status") != "rejected" for s in swing_evidence)
+        pending_count = sum(
+            s.get("review_status") != "rejected" and (
+                s.get("label") == "swing_candidate"
+                or (s.get("label") == "valid_swing" and not coaching_eligible(s))
             )
-
-        # 尋找最弱分項與對應代表球及時間碼
-        subscore_keys = [
-            ("spine_tilt_stability", "軀幹前傾穩定", "spine_tilt_delta_deg"),
-            ("head_stability", "頭部相對位移", "head_displacement_ratio"),
-            ("path_repeatability", "手部 2D 路徑重複性", "hand_path_deviation_ratio"),
-            ("tempo_consistency", "上下桿節奏一致性", "backswing_downswing_ratio"),
-            ("finish_balance", "收桿姿勢穩定", "finish_sway_ratio"),
-        ]
-
-        weakest_items: list[tuple[float, str, str, str, dict[str, Any]]] = []
-        for skey, slabel, mkey in subscore_keys:
-            scored_swings = [
-                s
-                for s in valid_swings
-                if ((s.get("subscores") or {}).get(skey) or {}).get("score") is not None
-            ]
-            if scored_swings:
-                worst_swing = min(
-                    scored_swings,
-                    key=lambda x: float(((x.get("subscores") or {}).get(skey) or {}).get("score", 100.0)),
-                )
-                sub_info = (worst_swing.get("subscores") or {})[skey]
-                avg_val = sum(
-                    float(((x.get("subscores") or {}).get(skey) or {}).get("score", 0.0))
-                    for x in scored_swings
-                ) / len(scored_swings)
-                weakest_items.append((avg_val, skey, slabel, mkey, worst_swing))
-                ev_time = worst_swing.get("impact_time_ms") or worst_swing.get("top_time_ms") or worst_swing.get("start_ms")
-                observations.append(
-                    CoachObservation(
-                        title=f"{slabel}（場次平均 {avg_val:.1f} 分）",
-                        detail=str(sub_info.get("how_calculated", "")),
-                        segment_id=str(worst_swing.get("id")),
-                        time_ms=int(ev_time) if ev_time is not None else None,
-                        metric_key=mkey,
-                        metric_value=sub_info.get("raw_value"),
-                        confidence=float(sub_info.get("confidence", 0.8)),
-                    )
-                )
-
-        weakest_items.sort(key=lambda x: x[0])
-        for _, skey, slabel, mkey, w_swing in weakest_items[:2]:
-            ref_time = w_swing.get("impact_time_ms") or w_swing.get("start_ms") or 0
-            if skey == "spine_tilt_stability":
-                drills.append(
-                    CoachDrill(
-                        focus_area=f"維持軀幹前傾角（參考第 #{w_swing.get('sequence_no')} 球 @ {ref_time}ms）",
-                        action_cue="下桿啟動時保持臀部向後維持空間，避免提早起身（Early Extension）",
-                        drill_steps="練習場慢速半揮桿 10 球：在球包或椅背輕貼臀部後方，感受下桿至釋放期間臀部不離開接觸面。",
-                        target_metric="spine_tilt_delta_deg <= 4.0°",
-                    )
-                )
-            elif skey == "tempo_consistency":
-                drills.append(
-                    CoachDrill(
-                        focus_area=f"穩定上下桿節奏比（參考第 #{w_swing.get('sequence_no')} 球 @ {ref_time}ms）",
-                        action_cue="建立約 3:1 的上桿與下桿時間比例，避免上桿過急或頂點急促下砸",
-                        drill_steps="使用默數節拍法（上桿默數 1-2-3 到頂點，下桿數 1 通過擊球區），連續執行 5 次空揮與 5 次實擊對照。",
-                        target_metric="backswing_downswing_ratio 介於 2.7 ~ 3.3",
-                    )
-                )
-            elif skey == "head_stability":
-                drills.append(
-                    CoachDrill(
-                        focus_area=f"減少準備至擊球期間之頭部高度起伏（參考第 #{w_swing.get('sequence_no')} 球 @ {ref_time}ms）",
-                        action_cue="以胸椎旋轉帶動上桿，保持視線與頸部軸心高度穩定",
-                        drill_steps="採用 7 號鐵桿 70% 力道揮桿，專注於上桿頂點至擊球瞬間雙眼高度不大幅上下移動。",
-                        target_metric="head_displacement_ratio <= 0.10",
-                    )
-                )
-            else:
-                drills.append(
-                    CoachDrill(
-                        focus_area=f"強化{slabel}（參考第 #{w_swing.get('sequence_no')} 球 @ {ref_time}ms）",
-                        action_cue="收桿後維持平衡停留 2 秒，檢視身體收桿軸線是否穩定站定",
-                        drill_steps="每球擊出後強制保持收桿姿勢默數 2 秒不移動雙腳，連續完成 10 球。",
-                        target_metric=f"{mkey} 穩定度提升",
-                    )
-                )
-
-        avg_overall = session_summary.get("average_overall_score")
-        summary_text = (
-            f"本場次共分析 {len(valid_swings)} 記有效揮桿"
-            + (f"，場次平均內部動作指標為 {avg_overall:.1f} 分。" if avg_overall is not None else "。")
-            + "系統已依各球實際時間碼標記優先改善項目與下一場練習課表。"
+            for s in swing_evidence
         )
-
+        uncertain = [
+            "2D 後方影像提供畫面中的位置與時序。觸球結果與身體原因需要原片和其他觀測核對。",
+            "內部動作分數與示範差異用於復盤，練習目標應配合個人身體條件。",
+        ]
+        focus = (
+            ("spine_tilt_stability", "準備至推估擊球的軀幹投影變化", "spine_tilt_delta_deg", "impact_estimated",
+             "用舒適幅度慢速半揮桿，對照準備與推估擊球影格中的肩髖連線。"),
+            ("head_stability", "準備至推估擊球的頭部相對位移", "head_displacement_ratio", "impact_estimated",
+             "以舒適速度重錄，觀察頭部移動是否每球都重複，讓頭頸隨身體自然轉動。"),
+            ("path_repeatability", "手部投影軌跡", "hand_path_deviation_ratio", "top",
+             "比較自己的三球手部軌跡與取樣階段，先確認差異來自動作或拍攝位置。"),
+            ("tempo_consistency", "上下桿時間比", "backswing_downswing_ratio", "top",
+             "用自己舒服的節拍練習，分別觀察上桿和下桿耗時，先維持自然換向。"),
+            ("finish_balance", "收桿可見停留與晃動", "finish_sway_ratio", "finish",
+             "以舒適力道完成揮桿，讓收桿自然站定後再放下球桿。"),
+        )
+        for key, label, metric, phase, cue in focus:
+            samples = [s for s in comparable if _reliable_subscore((s.get("subscores") or {}).get(key))]
+            if key == "tempo_consistency":
+                samples = [s for s in samples if s["subscores"][key].get("baseline_ratio") is not None]
+            if not samples:
+                continue
+            samples.sort(key=lambda s: s["subscores"][key]["score"])
+            representative = samples[len(samples) // 2]
+            info = representative["subscores"][key]
+            middle = median(s["subscores"][key]["score"] for s in samples)
+            weak_count = sum(s["subscores"][key]["score"] < 75 for s in samples)
+            time_ms = _evidence_time(representative, phase)
+            observations.append(CoachObservation(
+                title=f"{label}（{len(samples)} 球可觀測）",
+                detail=f"內部指標中位數 {middle:.1f} 分。代表球 #{representative.get('sequence_no', '—')}。"
+                       + str(info.get("how_calculated") or "請開啟對應影格核對量測。"),
+                segment_id=representative.get("id"), time_ms=time_ms, metric_key=metric,
+                metric_value=info["raw_value"], confidence=info["confidence"],
+            ))
+            if len(samples) >= 3 and middle < 75 and weak_count * 2 >= len(samples) and time_ms is not None:
+                targets.append((middle, CoachDrill(
+                    segment_id=representative.get("id"), time_ms=time_ms,
+                    focus_area=f"{label}，先看第 {representative.get('sequence_no', '—')} 球",
+                    action_cue=cue,
+                    drill_steps="同一球桿與固定鏡位先錄 3 球作基準，再做 5 次慢速練習，最後錄 3 球正常揮桿。"
+                                "這一組只觀察此項，另記下實際觸球感受，與基準並排回看。",
+                    target_metric=f"比較前後各 3 球的 {metric}、變動範圍和原片。只有一致出現的差異才列為下次重點。",
+                )))
+        targets.sort(key=lambda item: item[0])
+        drills = [targets[0][1]] if targets else []
+        if len(versions) > 1:
+            uncertain.append("場次含不同評分版本，先分別檢視，暫不建立分數趨勢。")
+            drills = []
+        count_note = f"本場次有 {len(reliable)} 球可用於復盤、{pending_count} 球待確認，另有 {practice_count} 次空揮。"
+        if not observations:
+            summary = count_note + "目前缺少可靠分項，請先確認切球邊界、關鍵時點與全身入鏡。"
+        elif len(reliable) < 3:
+            summary = count_note + "先補錄至至少 3 球，確認差異是否重複出現，再選擇練習重點。"
+        elif drills:
+            summary = count_note + "這次先選一項重複出現的量測差異，完成小組練習後再比較自己的原片。"
+        else:
+            summary = count_note + "目前沒有足夠證據指定修正動作，可先保存代表球並維持自然揮桿。"
         return CoachReport(
-            provider="none",
-            model="rule-coach-v1",
-            llm_enabled=False,
-            notice="進階 AI 教練尚未設定（目前顯示內建規則式證據分析，無需外部 API Key）。",
-            summary=summary_text,
-            observations=observations[:4],
-            priority_fixes=drills[:2],
-            uncertainties=uncertainties,
+            provider="none", model="rule-coach-v2", llm_enabled=False,
+            notice="依可觀測的 2D 指標與時間碼提供離線復盤。",
+            summary=summary, observations=observations[:5], priority_fixes=drills, uncertainties=uncertain,
         )
 
 
@@ -225,7 +215,8 @@ def is_external_llm_allowed() -> bool:
     """
     try:
         from apps.api.config import get_settings
-        return bool(get_settings().enable_external_llm)
+        settings = get_settings()
+        return settings.app_env != "production" and settings.enable_external_llm
     except Exception:
         # 設定載入失敗時 Fail-Closed，絕對拒絕外部呼叫
         return False
@@ -536,155 +527,52 @@ class DeepInsightReport(BaseModel):
 
 
 def compute_swing_action_differences(
-    subscores: dict[str, Any] | None,
-    events: list[dict[str, Any]] | None,
-    metrics: list[dict[str, Any]] | None = None,
-    ref_swing: dict[str, Any] | None = None,
+    subscores: dict[str, Any] | None, events: list[dict[str, Any]] | None,
+    metrics: list[dict[str, Any]] | None = None, ref_swing: dict[str, Any] | None = None,
 ) -> list[ActionDifference]:
-    """
-    根據此球之客觀 2D 骨架幾何指標與時間碼，推導出最多 1~2 項具有真實影像證據之動作差異。
-    若指標均優異，則回傳保持項；若資料不足，則依誠信原則回傳覆蓋率提醒。
-    """
+    """僅在量測、信心與對應事件齊全時提出復查點。"""
     if not subscores:
         return []
-
-    ev_map: dict[str, int] = {}
-    if events:
-        for ev in events:
-            ev_map[ev.get("event_name", "")] = int(ev.get("time_ms", 0))
-
-    metric_map: dict[str, float] = {}
-    if metrics:
-        for m in metrics:
-            val = m.get("value")
-            if val is not None:
-                try:
-                    metric_map[m.get("metric_key", "")] = float(val)
-                except (ValueError, TypeError):
-                    pass
-
-    top_ms = ev_map.get("top", 0)
-    impact_ms = ev_map.get("impact_estimated") or ev_map.get("impact", 0)
-    finish_ms = ev_map.get("finish") or ev_map.get("follow_through", 0)
-    address_ms = ev_map.get("address", 0)
-
-    differences: list[tuple[float, ActionDifference]] = []
-
-    # 1. 軀幹前傾維持 (Spine Tilt Stability @ Top / Impact)
-    spine_info = subscores.get("spine_tilt_stability", {})
-    if spine_info and spine_info.get("score") is not None:
-        score_val = float(spine_info.get("score", 100))
-        raw_val = spine_info.get("raw_value")
-        # 參考指標：spine_tilt_delta_deg
-        if score_val < 78.0 or (raw_val is not None and float(raw_val) > 4.5):
-            deg = float(raw_val) if raw_val is not None else round((100.0 - score_val) * 0.15, 1)
-            t_ms = top_ms or impact_ms or address_ms
-            phase_name = "top" if top_ms else "impact_estimated"
-            differences.append((
-                100.0 - score_val,
-                ActionDifference(
-                    id="spine_tilt_diff",
-                    title="上桿頂點：軀幹前傾角度偏立",
-                    phase=phase_name,
-                    time_ms=t_ms,
-                    magnitude=f"前傾角變化 {deg:.1f}° (容許值 ≤ 4.0°)",
-                    evidence_text=f"在時間碼 {t_ms}ms（{ '上桿頂點' if phase_name == 'top' else '擊球過渡' }），軀幹軸線較準備姿勢抬起約 {deg:.1f}°，顯示下桿前骨盆有向球位提早推進（Early Extension）趨勢。",
-                    suggested_cue="可嘗試微調：上桿頂點保持右髖向後推擠維持空間，感覺前胸骨始終罩住球位，避免身體直立。",
-                    retest_target="下次重測目標：上桿頂點至擊球之脊柱傾角變化 ≤ 4.0°。",
-                    confidence=float(spine_info.get("confidence", 0.85)),
-                )
-            ))
-
-    # 2. 上下桿節奏比例 (Tempo Consistency @ Transition)
-    tempo_info = subscores.get("tempo_consistency", {})
-    if tempo_info and tempo_info.get("score") is not None:
-        score_val = float(tempo_info.get("score", 100))
-        raw_val = tempo_info.get("raw_value")
-        if score_val < 78.0 or (raw_val is not None and (float(raw_val) < 2.3 or float(raw_val) > 3.8)):
-            ratio = float(raw_val) if raw_val is not None else 2.1
-            t_ms = top_ms or (address_ms + 600)
-            differences.append((
-                100.0 - score_val,
-                ActionDifference(
-                    id="tempo_ratio_diff",
-                    title="上下桿過渡：轉換節奏偏急促",
-                    phase="top",
-                    time_ms=t_ms,
-                    magnitude=f"上下桿比例 {ratio:.2f}:1 (建議 3.0:1 ± 0.3)",
-                    evidence_text=f"在上桿轉換至下桿瞬間（{t_ms}ms），頂點停留蓄力時間偏短，下桿啟動偏快，導致上下桿時間比例為 {ratio:.2f}:1，偏離流暢的 3:1 節奏。",
-                    suggested_cue="可嘗試微調：在頂點給予短暫 0.1 秒的「平穩過渡感」，由下盤帶動自然重力墜落，避免手臂急於發力下砸。",
-                    retest_target="下次重測目標：上下桿時間比維持於 2.7:1 至 3.3:1 區間。",
-                    confidence=float(tempo_info.get("confidence", 0.88)),
-                )
-            ))
-
-    # 3. 頭部相對位移 (Head Stability @ Impact)
-    head_info = subscores.get("head_stability", {})
-    if head_info and head_info.get("score") is not None:
-        score_val = float(head_info.get("score", 100))
-        raw_val = head_info.get("raw_value")
-        if score_val < 78.0 or (raw_val is not None and float(raw_val) > 0.12):
-            disp = float(raw_val) if raw_val is not None else round((100.0 - score_val) * 0.003, 2)
-            t_ms = impact_ms or top_ms
-            differences.append((
-                100.0 - score_val,
-                ActionDifference(
-                    id="head_stability_diff",
-                    title="擊球瞬間：頭部軸心側向或下沉位移",
-                    phase="impact_estimated",
-                    time_ms=t_ms,
-                    magnitude=f"頭部相對位移比 {disp * 100:.1f}% (建議 ≤ 10%)",
-                    evidence_text=f"在時間碼 {t_ms}ms（擊球瞬間），頭部 2D 座標相較於準備姿勢產生了 {disp * 100:.1f}% 的相對身高位移，顯示軸心高度產生了相對位移。",
-                    suggested_cue="可嘗試微調：保持視線錨定於球位後緣，以頸椎根部為軸心旋轉，避免擊球瞬間頭部過早向上拔起或下壓。",
-                    retest_target="下次重測目標：擊球瞬間頭部位移比維持 ≤ 10%。",
-                    confidence=float(head_info.get("confidence", 0.82)),
-                )
-            ))
-
-    # 4. 收桿平衡穩定 (Finish Balance @ Finish)
-    finish_info = subscores.get("finish_balance", {})
-    if finish_info and finish_info.get("score") is not None:
-        score_val = float(finish_info.get("score", 100))
-        raw_val = finish_info.get("raw_value")
-        if score_val < 75.0:
-            t_ms = finish_ms or (impact_ms + 800)
-            differences.append((
-                100.0 - score_val,
-                ActionDifference(
-                    id="finish_balance_diff",
-                    title="收桿階段：平衡軸心晃動未站定",
-                    phase="finish",
-                    time_ms=t_ms,
-                    magnitude=f"收桿評分 {int(score_val)} 分 (建議站定 ≥ 2 秒)",
-                    evidence_text=f"在收桿結束影格（{t_ms}ms），身體重心未能平穩停留在前腳，觀測到收桿後提早收力或身體向後晃動。",
-                    suggested_cue="可嘗試微調：擊球完成後維持「骨盆正對目標、後腳鞋底垂直離地」之收桿平衡站定 2~3 秒。",
-                    retest_target="下次重測目標：收桿姿態穩定度達 85 分以上，能持續站定不晃動。",
-                    confidence=float(finish_info.get("confidence", 0.85)),
-                )
-            ))
-
-    # 依差異顯著度（100 - 分數）降冪排序，嚴格取前 1~2 項
-    differences.sort(key=lambda x: x[0], reverse=True)
-    selected = [d[1] for d in differences[:2]]
-
-    # 若指標全部極佳
-    if not selected:
-        t_ms = top_ms or impact_ms or 0
-        selected.append(
-            ActionDifference(
-                id="consistency_benchmark",
-                title="揮桿動力鏈：高重複性與軸心穩定",
-                phase="top",
-                time_ms=t_ms,
-                magnitude="各分項指標均高於 85 分門檻",
-                evidence_text=f"此球在頂點（{top_ms}ms）與擊球（{impact_ms}ms）之脊柱角度、頭部穩定度與上下桿節奏均展現出色一致性，動力鏈傳遞順暢。",
-                suggested_cue="維持體感：保持目前的起桿平順節奏與收桿平衡感，進行同節奏的組間實擊強化肌肉記憶。",
-                retest_target="下次重測目標：連續 3 球維持目前節奏比與收桿站定。",
-                confidence=0.92,
-            )
-        )
-
-    return selected
+    definitions = (
+        ("spine_tilt_stability", "spine_tilt_diff", "impact_estimated", "軀幹投影角度變化",
+         "°，準備至推估擊球的絕對差", "對照肩髖連線的變化方向，再檢視自己的另一球。"),
+        ("tempo_consistency", "tempo_ratio_diff", "top", "上下桿時間比例",
+         ":1，上桿耗時／下桿耗時", "分開檢視上桿、下桿耗時與換向影格，使用自己的自然節奏重錄。"),
+        ("head_stability", "head_stability_diff", "impact_estimated", "頭部相對位移",
+         " 倍軀幹長度，準備至推估擊球期間最大值", "逐格確認頭部移動與追蹤位置，讓頭頸自然隨轉身移動。"),
+        ("finish_balance", "finish_balance_diff", "finish", "收桿投影晃動",
+         " 畫面寬度比", "觀察隨揮後的可見停留區段，讓收桿自然站定後再放下球桿。"),
+    )
+    differences = []
+    swing = {"events": events}
+    for key, identifier, phase, title, unit, cue in definitions:
+        item = subscores.get(key) or {}
+        if key == "tempo_consistency" and item.get("baseline_ratio") is None:
+            continue
+        if not _reliable_subscore(item) or item["score"] >= 75:
+            continue
+        time_ms = _evidence_time(swing, phase)
+        if time_ms is None:
+            continue
+        confidence = item["confidence"]
+        matched = next((event for event in events or [] if event.get("event_name") == phase), {})
+        if matched.get("confidence") is not None:
+            event_confidence = _finite_number(matched["confidence"])
+            if event_confidence is None or event_confidence < .65:
+                continue
+            confidence = min(confidence, event_confidence)
+        value = item["raw_value"]
+        differences.append((item["score"], ActionDifference(
+            id=identifier, title=f"復查{title}", phase=phase, time_ms=time_ms,
+            magnitude=f"{value:.3f}{unit}",
+            evidence_text=f"對應時間碼 {time_ms}ms，量測為 {value:.3f}{unit}。"
+                          "請先核對事件影格、骨架與同鏡位的其他球。",
+            suggested_cue=cue,
+            retest_target="同一球桿與鏡位錄 3 球，比較此量測的中位數與範圍，並記錄實際觸球感受。",
+            confidence=confidence,
+        )))
+    differences.sort(key=lambda pair: pair[0])
+    return [difference for _, difference in differences[:2]]
 
 
 def generate_deep_vision_insight(
@@ -697,10 +585,6 @@ def generate_deep_vision_insight(
     針對使用者點選的單一動作差異，產出結構化之深度運動學解讀。
     若無外部多模態模型，明確標註為 rule_based_advice，絕不冒充 AI 已看過影像。
     """
-    if not is_external_llm_allowed():
-        llm_provider = None
-        keyframe_images = None
-
     phase_zh = {
         "address": "準備姿勢 (Address)",
         "takeaway": "起桿 (Takeaway)",
@@ -712,102 +596,18 @@ def generate_deep_vision_insight(
         "finish": "收桿平衡 (Finish)",
     }.get(diff.phase, diff.phase)
 
-    # 客觀 2D 運動學特徵分析（嚴格遵循最高誠信原則，移除未實測因果臆測）
-    if diff.id == "spine_tilt_diff":
-        analysis = (
-            f"【2D 骨架關節幾何特徵】\n"
-            f"在 {diff.time_ms}ms 的 {phase_zh} 影格中，由肩關節連至髖關節之脊柱軸線觀測到：\n"
-            f"1. 準備姿勢時軀幹前傾角約為基準線，但至頂點轉換瞬間前傾角度變平立（{diff.magnitude}）。\n"
-            f"2. 此現象常伴隨下桿骨盆過早向前推進（向小白球方向靠近，Early Extension），減少雙手臂在擊球區自然下落揮動的空間。\n"
-            f"3. 2D 關鍵點顯示胸椎在頂點旋轉時伴隨輕微向上站起代償。"
-        )
-        effect = (
-            "軀幹在下桿轉換時若失去前傾角度，揮桿平面幾何半徑會產生改變，"
-            "雙手臂常需向上收縮牽引以因應空間不足，增加揮桿最低點（Low Point）不穩定的幾何風險。"
-        )
-        drill = {
-            "preparation": "站姿就位：臀部後方輕觸牆面或練習場球包，距離約 2~3 公分。",
-            "execution": "上桿時感受右臀部持續輕貼後方支撐物；下桿轉身時，左臀部接替貼住支撐物，維持骨盆深度。",
-            "checkpoint": "在整個揮桿過程中，臀部始終未向前脫離支撐線，頂點前傾角穩定維持。",
-        }
-        retest = "上桿頂點至擊球瞬間軀幹前傾角變化 ≤ 4.0°。"
-
-    elif diff.id == "tempo_ratio_diff":
-        analysis = (
-            f"【時間碼與速度特徵分析】\n"
-            f"在 {diff.time_ms}ms 記錄的頂點轉換點，手腕運動軌跡呈現較為緊湊的換向歷程：\n"
-            f"1. 上桿時間長度與下桿加速長度比值為 {diff.magnitude}。\n"
-            f"2. 高爾夫揮桿節奏因個人身體條件而異（常見於 2.4:1 至 3.3:1 之間），並非所有人皆須符合單一數值。\n"
-            f"3. 當頂點轉換時間過於緊促時，手臂常在下半身重心轉移完成前便提早發力下揮。"
-        )
-        effect = (
-            "過於急促的頂點換向可能使上半身肩部提早開轉，"
-            "容易擾亂下桿動力鏈由下而上的傳遞順序，增加揮桿路徑向外偏移的傾向。"
-        )
-        drill = {
-            "preparation": "手持 7 號鐵桿正常站姿，心中默念節奏口訣「慢起桿... 自然停... 順暢釋放」。",
-            "execution": "起桿到頂點感受肩部充分旋轉，頂點稍作自然換向停頓，由下半身啟動帶動下桿釋放。",
-            "checkpoint": "錄影檢視上桿頂點是否有清晰的動作換向過渡感，而非雙手直接向下急拉。",
-        }
-        retest = "上下桿時間比維持於個人穩定的合理區間（例如 2.5:1 至 3.2:1）。"
-
-    elif diff.id == "head_stability_diff":
-        analysis = (
-            f"【頭部空間座標位移分析】\n"
-            f"在 {diff.time_ms}ms 擊球瞬間，以雙耳與鼻尖定位之頭部特徵點觀測到垂直或側向位移（{diff.magnitude}）：\n"
-            f"1. 擊球瞬間頭部高度有向下沉降或過度向側向晃動的趨勢。\n"
-            f"2. 頸椎中立軸心相對準備姿勢產生了變動，顯示視線與重心在觸球瞬間未能保持穩定。\n"
-            f"3. 該位移常伴隨下桿肩膀旋轉平面過度陡峭或提早用力代償。"
-        )
-        effect = (
-            "頭部在擊球瞬間大幅上下浮動會直接改變揮桿圓弧的最低點位置，"
-            "增加維持觸球扎實度與出球高度一致性的難度。"
-        )
-        drill = {
-            "preparation": "在地面球位後方 5 公分處假想一個固定硬幣大小的標記點。",
-            "execution": "擊球全程將雙眼視線牢牢釘在該標記點上，擊球聲音發出後維持視線停留在地面 0.5 秒。",
-            "checkpoint": "重播影片確認頭部在擊球瞬間高度與站姿保持一致，無劇烈沉降。",
-        }
-        retest = "擊球瞬間頭部相對位移比例 ≤ 10%。"
-
-    else:
-        analysis = (
-            f"【動作穩定度綜合分析】\n"
-            f"在 {diff.time_ms}ms 處，{phase_zh} 的 2D 關節幾何與運動學特徵呈現：{diff.evidence_text}"
-        )
-        effect = "穩定的軸心與節奏是維持每一次擊球重複性與扎實度的基礎。"
-        drill = {
-            "preparation": "站姿檢視雙腳寬度與重心分配。",
-            "execution": "以 70% 輕鬆速度完成完整揮桿，著重於動作流暢度而非速度。",
-            "checkpoint": "收桿平穩站定 3 秒鐘，確認身體不晃動。",
-        }
-        retest = diff.retest_target
-
-    # 判定分析模式：若未配置外部多模態 LLM，嚴格標註為 rule_based_advice
-    llm_active = bool(llm_provider and getattr(llm_provider, "llm_enabled", False))
-    has_images = bool(keyframe_images and len(keyframe_images) > 0)
-    analysis_mode = "multimodal_vision_ai" if (llm_active and has_images) else "rule_based_advice"
-    model_name = getattr(llm_provider, "model", "rule_based_engine_v1") if llm_active else "rule_based_engine_v1"
-
-    keyframe_sources = [f"{diff.phase}: {diff.time_ms}ms"]
-    if has_images and keyframe_images:
-        keyframe_sources.extend([img.get("label", "keyframe") for img in keyframe_images])
-
     return DeepInsightReport(
-        diff_id=diff.id,
-        title=diff.title,
-        phase=diff.phase,
-        time_ms=diff.time_ms,
-        visual_evidence_analysis=analysis,
-        kinetic_chain_effect=effect,
-        step_by_step_drill=drill,
-        retest_metric_target=retest,
-        truthfulness_notice="【最高誠信原則說明】本報告嚴格基於 2D 後方視角（DTL）之骨架座標與時間戳記推算，未經相機 3D 空間標定，不推測真實球速、桿頭速度、飛行距離與實際球路。",
-        provider="gsl-vision-coach" if llm_active else "gsl-evidence-engine-v1",
-        llm_used=llm_active,
-        analysis_mode=analysis_mode,
-        model_name=model_name,
-        images_used=has_images and llm_active,
-        keyframe_sources=keyframe_sources,
-        confidence=diff.confidence,
+        diff_id=diff.id, title=diff.title, phase=diff.phase, time_ms=diff.time_ms,
+        visual_evidence_analysis=f"{phase_zh}，{diff.time_ms}ms。{diff.evidence_text}",
+        kinetic_chain_effect="這項量測可用於比較自己的動作重複性。改善假設需配合其他視角與實際擊球回饋核對。",
+        step_by_step_drill={
+            "preparation": "固定相同鏡位、球桿與拍攝設定，先錄 3 球基準。",
+            "execution": diff.suggested_cue,
+            "checkpoint": "完成 5 次舒適速度練習後，再錄 3 球正常揮桿，並排核對量測與觸球感受。",
+        },
+        retest_metric_target=diff.retest_target,
+        truthfulness_notice="內容依 2D 座標與時間碼產生，未經 3D 標定；未量測的身體原因與擊球結果需另行核對。",
+        provider="gsl-evidence-engine-v2", llm_used=False, analysis_mode="rule_based_advice",
+        model_name="rule-coach-v2", images_used=False,
+        keyframe_sources=[f"{diff.phase}: {diff.time_ms}ms"], confidence=diff.confidence,
     )

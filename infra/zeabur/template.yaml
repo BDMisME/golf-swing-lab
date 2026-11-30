@@ -121,7 +121,7 @@ spec:
             default: redis://gsl-redis:6379/0
             expose: false
           INLINE_WORKER_FALLBACK:
-            default: "true"
+            default: "false"
             expose: false
           STORAGE_PROVIDER:
             default: s3
@@ -147,8 +147,11 @@ spec:
           ADMIN_EMAIL:
             default: golfer@swinglab.local
             expose: false
+          SESSION_SECRET:
+            default: ""
+            expose: false
           ADMIN_PASSWORD:
-            default: GolfSwingLab!2026
+            default: ""
             expose: false
           LLM_PROVIDER:
             default: none
@@ -223,8 +226,8 @@ spec:
           PORT:
             default: "3000"
             expose: false
-          NEXT_PUBLIC_API_BASE_URL:
-            default: https://golf-swing-lab-api.zeabur.app
+          API_UPSTREAM_URL:
+            default: http://gsl-api:8000
             expose: false
           ZBPACK_DOCKERFILE_PATH:
             default: infra/docker/web.Dockerfile

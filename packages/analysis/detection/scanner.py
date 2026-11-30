@@ -3,11 +3,27 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import cv2
 import numpy as np
 
+
+class _TopCandidate(TypedDict):
+    idx: int
+    score: float
+    cand_zc: bool
+    breakaway: bool
+    tie_key: tuple[float, int, float]
+
+from packages.analysis.detection.audio import (
+    AudioExtractionResult as AudioExtractionResult,
+    extract_audio_transients as extract_audio_transients,
+)
+from packages.analysis.detection.scan_windows import (
+    compute_time_iou as compute_time_iou,
+    merge_overlapping_windows as merge_overlapping_windows,
+)
 from packages.analysis.events.state_machine import (
     DetectedEvent,
     SwingPhaseStateMachine,
@@ -20,146 +36,6 @@ from packages.analysis.pose import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def compute_time_iou(a_start: int, a_end: int, b_start: int, b_end: int) -> float:
-    """計算兩個時間區間 [a_start, a_end] 與 [b_start, b_end] 之交集聯集比 (IoU)。"""
-    inter = max(0, min(a_end, b_end) - max(a_start, b_start))
-    if inter <= 0:
-        return 0.0
-    union = max(a_end, b_end) - min(a_start, b_start)
-    return float(inter) / float(max(1, union))
-
-
-def merge_overlapping_windows(
-    windows: list[tuple[int, int]],
-    iou_threshold: float = 0.20,
-    min_gap_ms: int = 400,
-) -> list[tuple[int, int]]:
-    """合併重疊或間距過短之揮桿候選視窗，避免從空揮到正式揮桿重複計數。"""
-    if not windows:
-        return []
-    sorted_wins = sorted(windows, key=lambda w: (w[0], w[1]))
-    merged: list[tuple[int, int]] = [sorted_wins[0]]
-    for start_ms, end_ms in sorted_wins[1:]:
-        prev_start, prev_end = merged[-1]
-        iou = compute_time_iou(prev_start, prev_end, start_ms, end_ms)
-        if iou >= iou_threshold or (start_ms - prev_end) <= min_gap_ms:
-            # 若合併後總長度仍小於 6.0 秒則合併；否則視為兩次連續獨立揮桿
-            if (max(prev_end, end_ms) - min(prev_start, start_ms)) <= 6000:
-                merged[-1] = (min(prev_start, start_ms), max(prev_end, end_ms))
-            else:
-                merged.append((start_ms, end_ms))
-        else:
-            merged.append((start_ms, end_ms))
-    return merged
-
-
-@dataclass
-class AudioExtractionResult:
-    transients: list[int] = field(default_factory=list)
-    status: str = "ok"  # "ok", "no_audio", "timeout", "error", "too_short"
-    error_message: str | None = None
-
-    def __iter__(self):
-        return iter(self.transients)
-
-    def __len__(self):
-        return len(self.transients)
-
-    def __getitem__(self, index):
-        return self.transients[index]
-
-
-def extract_audio_transients(
-    video_path: str | Path,
-    start_ms: int | None = None,
-    duration_ms: int | None = None,
-    timeout: int | None = None,
-) -> AudioExtractionResult:
-    """
-    從影片音訊軌抽取短時能量脈衝時間碼 (ms)。
-    支援：
-    1. 局部時間區間快速抽取 (start_ms, duration_ms)
-    2. 動態逾時機制，避免長影片受固定 timeout 影響中斷
-    3. 明確回傳解碼狀態與失敗原因 (no_audio, timeout, ffmpeg_error, ok)
-    """
-    try:
-        import subprocess
-
-        cmd = ["ffmpeg", "-v", "error"]
-        if start_ms is not None and start_ms > 0:
-            cmd.extend(["-ss", f"{start_ms / 1000.0:.3f}"])
-        if duration_ms is not None and duration_ms > 0:
-            cmd.extend(["-t", f"{duration_ms / 1000.0:.3f}"])
-
-        cmd.extend([
-            "-i",
-            str(video_path),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "8000",
-            "-f",
-            "s16le",
-            "-",
-        ])
-
-        # 動態計算逾時時間：至少 15 秒，若是局部區間則 8 秒，長片則給予充足餘裕
-        actual_timeout = timeout
-        if actual_timeout is None:
-            if duration_ms is not None:
-                actual_timeout = max(8, int(duration_ms / 1000.0 * 0.5) + 5)
-            else:
-                actual_timeout = 25  # 預設長片全量抽取上限提高至 25 秒
-
-        proc = subprocess.run(cmd, capture_output=True, timeout=actual_timeout)
-        if proc.returncode != 0:
-            stderr_str = proc.stderr.decode("utf-8", errors="ignore")
-            if "does not contain any stream" in stderr_str or "matches no streams" in stderr_str:
-                return AudioExtractionResult([], status="no_audio", error_message="影片無音訊軌道")
-            return AudioExtractionResult([], status="error", error_message=f"FFmpeg 解碼失敗: {stderr_str.strip()[:120]}")
-
-        if not proc.stdout:
-            return AudioExtractionResult([], status="no_audio", error_message="未讀取到音訊數據")
-
-        audio_data = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32)
-        if len(audio_data) < 8000 * 0.15:
-            return AudioExtractionResult([], status="too_short", error_message="音訊數據長度過短 (<150ms)")
-
-        window_size = int(8000 * 0.05)  # 50ms
-        hop_size = int(8000 * 0.02)  # 20ms
-        energies: list[float] = []
-        timestamps: list[int] = []
-        time_offset_ms = start_ms if start_ms is not None else 0
-
-        for i in range(0, len(audio_data) - window_size, hop_size):
-            chunk = audio_data[i : i + window_size]
-            rms = float(np.sqrt(np.mean(chunk**2)))
-            energies.append(rms)
-            timestamps.append(time_offset_ms + int(round(i * 1000.0 / 8000.0)))
-
-        if not energies:
-            return AudioExtractionResult([], status="ok", error_message=None)
-
-        arr_e = np.array(energies)
-        diff_e = np.diff(arr_e, prepend=arr_e[0])
-        thresh = float(np.percentile(diff_e, 94))
-        transients: list[int] = []
-        for k in range(1, len(diff_e) - 1):
-            if diff_e[k] > thresh and diff_e[k] > diff_e[k - 1] and diff_e[k] > diff_e[k + 1]:
-                transients.append(timestamps[k])
-
-        return AudioExtractionResult(transients, status="ok", error_message=None)
-    except subprocess.TimeoutExpired:
-        logger.warning(f"音訊抽取逾時 ({actual_timeout}s): {video_path}")
-        return AudioExtractionResult([], status="timeout", error_message=f"音訊解碼逾時超過 {actual_timeout} 秒")
-    except Exception as exc:
-        logger.warning(f"音訊抽取異常: {exc}")
-        return AudioExtractionResult([], status="error", error_message=str(exc))
-
-
 
 
 @dataclass
@@ -269,7 +145,7 @@ class CoarseToFineDetector:
             eligible_swings = [
                 s for s in results
                 if s.label == "valid_swing"
-                and s.review_status != "rejected"
+                and s.review_status == "auto_accepted"
                 and s.confidence >= 0.60
             ]
             trajs: dict[str, list[dict[str, Any]]] = {
@@ -328,7 +204,7 @@ class CoarseToFineDetector:
         duration_ms: int | None = None,
     ) -> CandidateSegmentResult | None:
         own_extractor = extractor is None
-        ext = extractor or create_pose_extractor()
+        ext = extractor or create_pose_extractor(backend=self.model_version)
         try:
             fine_frames = self._sample_video_window(
                 video_path=video_path,
@@ -413,9 +289,7 @@ class CoarseToFineDetector:
             else:
                 review_status = "auto_accepted"
 
-            if label == "practice_swing":
-                ball_strike_status = "no_ball"
-            elif mean_conf >= 0.68 and events:
+            if label == "valid_swing" and mean_conf >= 0.68 and events:
                 ball_strike_status = "estimated_strike"
             else:
                 ball_strike_status = "strike_unknown"
@@ -581,6 +455,13 @@ class CoarseToFineDetector:
                     flags_set.add("timing_anomaly")
                     review_status = "needs_review"
 
+            # 精修不得讓階段倒序；保留觀測時間，降級而非補造一套時序。
+            phase_times = [event.time_ms for event in events]
+            if (phase_times and any(a >= b for a, b in zip(phase_times, phase_times[1:], strict=False))) or label in {"walking", "swing_candidate"}:
+                flags_set.add("incomplete_swing_phases")
+                review_status = "needs_review"
+                label = "swing_candidate"
+                ball_strike_status = "strike_unknown"
             review_flags = sorted(flags_set)
 
             # ---------------------------------------------------------
@@ -622,7 +503,7 @@ class CoarseToFineDetector:
                 if fr.time_ms in event_times or idx_f % 2 == 0:
                     keyframe_dict[fr.time_ms] = fr.to_dict()
 
-            for ef_name, ef_fr in finalized_event_frames.items():
+            for _ef_name, ef_fr in finalized_event_frames.items():
                 keyframe_dict[ef_fr.time_ms] = ef_fr.to_dict()
 
             keyframes = [keyframe_dict[t] for t in sorted(keyframe_dict.keys())]
@@ -682,6 +563,10 @@ class CoarseToFineDetector:
                     wrist_traj.append(point_entry)
 
             quality_meta = {
+                "head_coverage_checked": True,
+                "metric_version": "observable-v3",
+                "pose_sources": sorted({fr.source for fr in fine_frames}),
+                "analysis_input": "source_video",
                 "mean_brightness": round(float(np.mean(brights or [0.0])), 2),
                 "mean_sharpness": round(float(np.mean(sharps or [0.0])), 2),
                 "max_camera_motion": round(float(np.max(cam_motions or [0.0])), 4),
@@ -698,7 +583,7 @@ class CoarseToFineDetector:
                 "hypotheses": [h.to_dict() for h in last_hyps],
                 "selection_rationale": last_rationale,
                 "is_ambiguous": last_is_ambiguous,
-                "unreliable_for_ranking": bool(last_is_ambiguous or "timing_anomaly" in flags_set),
+                "unreliable_for_ranking": review_status == "needs_review",
             }
 
             return CandidateSegmentResult(
@@ -745,8 +630,9 @@ class CoarseToFineDetector:
                     break
                 actual_pts_ms = int(round(cap.get(cv2.CAP_PROP_POS_MSEC)))
                 if actual_pts_ms <= 0 and frame_idx > 0:
-                    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                    actual_pts_ms = start_ms + int(round((frame_idx / fps) * 1000))
+                    # 時間碼缺失時跳過，保留原片可觀測的時間來源。
+                    frame_idx += 1
+                    continue
 
                 if actual_pts_ms > end_ms:
                     break
@@ -755,7 +641,7 @@ class CoarseToFineDetector:
                     pose_res, prev_gray, prev_wrist = extractor.analyze_frame(
                         frame_bgr=frame,
                         time_ms=actual_pts_ms,
-                        frame_idx=frame_idx,
+                        frame_idx=max(0, int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1),
                         prev_gray=prev_gray,
                         prev_wrist=prev_wrist,
                     )
@@ -915,7 +801,7 @@ class CoarseToFineDetector:
             if not high_indices:
                 high_indices = list(range(len(wrist_ys)))
 
-            scored_top_cands = []
+            scored_top_cands: list[_TopCandidate] = []
             for i in high_indices:
                 h_raw = (max_y - wrist_ys[i]) / max(1e-4, wrist_span)
                 # 幾何高度平滑飽和：頂部 15% 區間內高度平坦飽和 (滿分 2.5)

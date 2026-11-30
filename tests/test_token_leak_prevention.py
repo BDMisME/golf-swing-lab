@@ -48,8 +48,10 @@ def test_no_jwts_in_reports_and_docs():
     assert not leaked, f"發現 docs 內有未脫敏的 JWT 憑證: {leaked}"
 
 
-def test_known_leaked_secret_is_blocked(tmp_path: Path):
+def test_known_leaked_secret_is_blocked(tmp_path: Path, monkeypatch):
     """驗證黑名單中的密鑰會被 resolve_session_secret 攔截並自動重新生成。"""
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    monkeypatch.delenv("GSL_SESSION_SECRET", raising=False)
     key_file = tmp_path / "session_secret"
     # 寫入已被外洩的密鑰
     for leaked in KNOWN_LEAKED_SECRETS:

@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { API_BASE_URL, apiFetch, getAuthToken } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
+import { buildAuthenticatedMediaUrl } from "@/lib/tracer/transforms";
+import type { TracerExportItem } from "@/lib/tracer/types";
 
 export default function ExportsPage() {
   const router = useRouter();
@@ -11,8 +13,17 @@ export default function ExportsPage() {
 
   const loadExports = useCallback(async () => {
     try {
-      const res = await apiFetch<{ items: any[] }>("/api/exports");
-      setExportsList(res.items || []);
+      const [res, tracer] = await Promise.allSettled([
+        apiFetch<{ items: any[] }>("/api/exports"),
+        apiFetch<{ exports: TracerExportItem[] }>("/api/tracer/exports"),
+      ]);
+      if (res.status === "rejected") throw res.reason;
+      setExportsList([
+        ...(res.value.items || []),
+        ...(tracer.status === "fulfilled" ? tracer.value.exports.map((item) => ({
+          ...item, layout: item.aspect_ratio, tracer: true,
+        })) : []),
+      ].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))));
     } catch (err: any) {
       if (String(err.message).includes("401")) {
         router.push("/login");
@@ -23,16 +34,12 @@ export default function ExportsPage() {
   }, [router]);
 
   useEffect(() => {
-    if (!getAuthToken()) {
-      router.push("/login");
-      return;
-    }
     loadExports();
   }, [loadExports, router]);
 
   useEffect(() => {
     const hasPending = exportsList.some((e) =>
-      ["queued", "running"].includes(e.status)
+      ["queued", "running"].includes(e.state || e.status || "")
     );
     if (!hasPending) return;
     const timer = setInterval(() => {
@@ -73,7 +80,7 @@ export default function ExportsPage() {
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-bold text-white">
-                        {exp.layout === "9:16"
+                        {exp.tracer ? `軌跡短片 · ${exp.layout}` : exp.layout === "9:16"
                           ? "9:16 直式社群合輯 (720x1280)"
                           : "原始比例精選短片"}
                       </span>
@@ -81,7 +88,7 @@ export default function ExportsPage() {
                         共 {exp.segment_ids?.length || 0} 球
                       </span>
                       <span className="text-xs text-gray-400">
-                        狀態：{st}
+                        狀態：{st === "expired" ? "已到期" : st}
                         {exp.duration_ms
                           ? ` · 時長 ${(exp.duration_ms / 1000).toFixed(1)}s`
                           : ""}
@@ -96,18 +103,22 @@ export default function ExportsPage() {
                   <div>
                     {st === "completed" ? (
                       <a
-                        href={`${API_BASE_URL}/api/exports/${exp.id}/download`}
+                        href={buildAuthenticatedMediaUrl(exp.download_url ?? `/api/exports/${exp.id}/download`)}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-block rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
                       >
                         下載 MP4 短片
                       </a>
-                    ) : (
+                    ) : st === "failed" ? (
+                      <span className="text-xs font-semibold text-red-400">
+                        匯出失敗
+                      </span>
+                    ) : st !== "expired" ? (
                       <span className="text-xs text-amber-400">
                         FFmpeg 合成處理中...
                       </span>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               );

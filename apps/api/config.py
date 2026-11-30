@@ -3,7 +3,7 @@ import secrets
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 KNOWN_LEAKED_SECRETS: set[str] = {
@@ -110,15 +110,17 @@ class Settings(BaseSettings):
     session_secret: str = Field(default_factory=resolve_session_secret)
     admin_email: str = "golfer@swinglab.local"
     admin_password: str = "GolfSwingLab!2026"
-    allowed_origins: str = "http://localhost:23000,http://127.0.0.1:23000,http://localhost:3000,https://golf-swing-lab.zeabur.app"
+    allowed_origins: str = "http://localhost:23000,http://127.0.0.1:23000,http://localhost:3000"
 
+    defer_upload_validation: bool | None = None
+    max_owner_video_bytes: int = 64 * 1024**3
     max_upload_bytes: int = 8589934592  # 8 GiB
     max_video_duration_sec: int = 1800  # 30 minutes
     worker_concurrency: int = 1
     rq_job_timeout_sec: int = 3600
     pose_backend: str = "yolov8x-pose"
     analysis_model_version: str = "pose-v1"
-    scoring_version: str = "score-v2.1"
+    scoring_version: str = "score-v2.3"
     data_retention_days: int = 30
 
     llm_provider: str = "none"
@@ -129,21 +131,44 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.8-flash"
     llm_max_budget_usd: float = 100.0
     enable_external_llm: bool = Field(
-        default_factory=lambda: (
-            os.environ.get("GSL_ENABLE_EXTERNAL_LLM", "false").strip().lower() in ("true", "1", "yes")
-        ),
-        description="是否啟用外部 LLM 呼叫。R3 預設為 False（強制離線模式，絕不向外部發起請求）",
+        default=False,
+        validation_alias=AliasChoices("GSL_ENABLE_EXTERNAL_LLM", "ENABLE_EXTERNAL_LLM", "enable_external_llm"),
+        description="啟用外部 LLM 呼叫，本機預設關閉，生產環境使用離線引擎。",
     )
 
     # 若為 true，API 在無獨立 worker 或單一容器架構中自動於背景線程處理任務
     inline_worker_fallback: bool = True
+    enable_tracer_assist: bool = False
+    enable_golden_audit: bool | None = None
+
+    enable_tracer_studio: bool = Field(
+        default_factory=lambda: (
+            os.environ.get("GSL_ENABLE_TRACER_STUDIO", "true").strip().lower() not in ("false", "0", "no")
+        ),
+        description="是否啟用 R4 Golf Tracer Studio 子系統 (預設啟用，設為 false 時安全停用 R4 路由且完全不影響 R3)",
+    )
+
+    @field_validator("scoring_version")
+    @classmethod
+    def current_scoring_version(cls, value: str) -> str:
+        # 舊環境設定不能讓新版公式以舊版號寫入。歷史資料保持原有版本。
+        return "score-v2.3" if value in {"score-v1", "score-v2", "score-v2.1", "score-v2.2"} else value
 
     @property
     def cors_origins(self) -> list[str]:
-        origins = [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
-        if "https://golf-swing-lab.zeabur.app" not in origins:
-            origins.append("https://golf-swing-lab.zeabur.app")
-        return origins
+        return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def upload_validation_in_worker(self) -> bool:
+        if self.defer_upload_validation is not None:
+            return self.defer_upload_validation
+        return self.app_env == "production"
+
+    @property
+    def golden_audit_enabled(self) -> bool:
+        if self.enable_golden_audit is not None:
+            return self.enable_golden_audit
+        return self.app_env != "production"
 
     def validate_security_posture(self) -> None:
         """驗證生產環境安全設定，防止預設金鑰洩漏與弱密碼上線。"""
@@ -157,6 +182,10 @@ class Settings(BaseSettings):
                 raise RuntimeError("生產環境嚴禁使用預設 admin_password，請由環境變數 ADMIN_PASSWORD 注入高強度密碼。")
             if self.s3_access_key_id == "minioadmin" or self.s3_secret_access_key == "minioadmin123":
                 raise RuntimeError("生產環境嚴禁使用預設 S3/MinIO 憑證，請由環境變數注入獨立金鑰。")
+            if not (os.environ.get("SESSION_SECRET") or os.environ.get("GSL_SESSION_SECRET")):
+                raise RuntimeError("生產環境必須注入獨立的 SESSION_SECRET。")
+            if self.inline_worker_fallback:
+                raise RuntimeError("生產環境必須關閉 INLINE_WORKER_FALLBACK，並使用獨立 Worker。")
 
 
 @lru_cache

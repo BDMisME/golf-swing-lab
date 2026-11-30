@@ -1,10 +1,11 @@
-import math
+import hashlib
+import json
 import tempfile
-import threading
 import uuid
+from dataclasses import asdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,18 +14,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from redis import Redis
-from rq import Queue, Worker
 from sqlalchemy import desc, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from apps.api.auth import (
-    SESSION_COOKIE_NAME,
     APIError,
-    create_session_token,
     ensure_default_admin,
     get_current_user,
     verify_owner,
-    verify_password,
 )
 from apps.api.config import get_settings
 from apps.api.db import Base, SessionLocal, engine, get_db
@@ -40,28 +37,35 @@ from apps.api.models import (
     SwingMetric,
     SwingScore,
     SwingSegment,
-    Upload,
-    UploadPart,
+    TracerExportJob,
+    TracerProject,
+    TracerTrackRevision,
     User,
     UserSetting,
     Video,
     ReferenceSwing,
 )
+from apps.api.routers.auth import router as auth_router
 from apps.api.routers.audit import router as audit_router
 from apps.api.routers.reference_swings import router as reference_swings_router
+from apps.api.routers.swing_media import router as swing_media_router
+from apps.api.routers.tracer_studio import router as tracer_studio_router
+from apps.api.routers.uploads import router as uploads_router
 from packages.analysis.posture_comparison import compute_quantitative_posture_comparison
 from apps.api.schemas import (
     CreateExportRequest,
     CreateManualSwingRequest,
     CreateSessionRequest,
     FavoriteToggleRequest,
-    LoginRequest,
     PatchSwingRequest,
     UpdateSettingsRequest,
-    UploadCompleteRequest,
-    UploadInitiateRequest,
-    UploadPartSignRequest,
 )
+from apps.api.services.jobs import dispatch_job, stage_dispatch
+from apps.api.services.personal_tempo import club_tempo_ratios, lock_tempo_session, refresh_session_tempo, rescore_segment, scoring_tempo_sample
+from packages.analysis.tempo import TempoSample
+from apps.api.services.media import stream_media
+from apps.api.services.media_retention import export_expiry, require_unexpired, seconds_until_expiry, visible_export_state
+from apps.api.services.session_deletion import collect_session_artifacts, remove_session_artifacts
 from apps.worker.tasks import run_export_job, run_video_analysis_job
 from packages.analysis.coach import (
     ActionDifference,
@@ -69,81 +73,23 @@ from packages.analysis.coach import (
     GolfCoachProvider,
     OpenAICompatibleCoachProvider,
     RuleBasedCoachProvider,
+    coaching_eligible,
     compute_swing_action_differences,
     generate_deep_vision_insight,
 )
 from packages.analysis.detection.scanner import CoarseToFineDetector
-from packages.analysis.probe import VideoProbeError, probe_video_file
 from packages.analysis.scoring.engine import (
     DEFAULT_WEIGHTS,
     compute_swing_score,
     rank_session_swings,
 )
-from packages.storage.s3_client import get_storage_service, sanitize_filename
-
-ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
-ALLOWED_VIDEO_MIMES = {
-    "video/mp4",
-    "video/quicktime",
-    "video/x-m4v",
-    "application/octet-stream",
-}
-
-
-def utcnow() -> datetime:
-    return datetime.now(UTC)
-
-
-def _dispatch_analysis_job(job_id: str) -> str | None:
-    """將分析任務排入背景處理。若無可用 worker 或啟用 inline_worker_fallback，則自動啟動背景執行緒。"""
-    settings = get_settings()
-    if settings.inline_worker_fallback:
-        t = threading.Thread(target=run_video_analysis_job, args=(job_id,), daemon=True)
-        t.start()
-        return "inline_thread"
-
-    try:
-        redis_conn = Redis.from_url(settings.redis_url)
-        workers = Worker.all(connection=redis_conn)
-        active_analysis_workers = [w for w in workers if any(q.name == "gsl-analysis" for q in w.queues)]
-        if not active_analysis_workers:
-            t = threading.Thread(target=run_video_analysis_job, args=(job_id,), daemon=True)
-            t.start()
-            return "inline_thread_auto"
-
-        q = Queue("gsl-analysis", connection=redis_conn, default_timeout=settings.rq_job_timeout_sec)
-        rq_job = q.enqueue(run_video_analysis_job, job_id, job_timeout=settings.rq_job_timeout_sec)
-        return str(rq_job.id)
-    except Exception:
-        t = threading.Thread(target=run_video_analysis_job, args=(job_id,), daemon=True)
-        t.start()
-        return "inline_fallback"
-
+from packages.storage.s3_client import get_storage_service
 
 _COACH_REPORT_CACHE: dict[str, dict[str, Any]] = {}
 
 
-def _dispatch_export_job(export_id: str) -> None:
-    settings = get_settings()
-    if settings.inline_worker_fallback:
-        t = threading.Thread(target=run_export_job, args=(export_id,), daemon=True)
-        t.start()
-        return
-
-    try:
-        redis_conn = Redis.from_url(settings.redis_url)
-        workers = Worker.all(connection=redis_conn)
-        active_export_workers = [w for w in workers if any(q.name == "gsl-exports" for q in w.queues)]
-        if not active_export_workers:
-            t = threading.Thread(target=run_export_job, args=(export_id,), daemon=True)
-            t.start()
-            return
-
-        q = Queue("gsl-exports", connection=redis_conn, default_timeout=600)
-        q.enqueue(run_export_job, export_id, job_timeout=600)
-    except Exception:
-        t = threading.Thread(target=run_export_job, args=(export_id,), daemon=True)
-        t.start()
+def utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 @asynccontextmanager
@@ -173,11 +119,15 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["ETag", "Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id"],
+    expose_headers=["ETag", "Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id", "X-GSL-Media-Source"],
 )
 
+app.include_router(auth_router)
 app.include_router(audit_router)
 app.include_router(reference_swings_router)
+app.include_router(tracer_studio_router)
+app.include_router(swing_media_router)
+app.include_router(uploads_router)
 
 
 
@@ -187,6 +137,8 @@ async def request_id_middleware(request: Request, call_next: Any) -> Response:
     request.state.request_id = req_id
     response: Response = await call_next(request)
     response.headers["X-Request-Id"] = req_id
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -282,66 +234,14 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
 # ============================================================================
 
 
-@app.post("/api/auth/login")
-def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
-    ensure_default_admin(db)
-    user = db.scalar(select(User).where(User.email == payload.email.strip().lower()))
-    if not user or not verify_password(user.password_hash, payload.password):
-        raise APIError(401, "AUTH_INVALID_CREDENTIALS", "電子郵件或密碼錯誤")
-
-    token = create_session_token(user)
-    s = get_settings()
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=(s.app_env == "production"),
-        max_age=86400 * 7,
-        path="/",
-    )
-    db.add(
-        AuditEvent(
-            actor_id=user.id,
-            object_type="user",
-            object_id=user.id,
-            action="login_success",
-            metadata_json={"email": user.email},
-        )
-    )
-    db.commit()
-    return {
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "username": user.username,
-            "role": user.role,
-        },
-        "access_token": token,
-    }
-
-
-@app.post("/api/auth/logout")
-def logout(response: Response) -> dict[str, str]:
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    return {"status": "logged_out"}
-
-
-@app.get("/api/auth/me")
-def get_me(current_user: User = Depends(get_current_user)) -> dict[str, Any]:
-    return {
-        "user": {
-            "id": current_user.id,
-            "email": current_user.email,
-            "username": current_user.username,
-            "role": current_user.role,
-        }
-    }
-
-
 # ============================================================================
 # 3. Practice Sessions
 # ============================================================================
+
+
+def _segment_eligible(seg: SwingSegment, quality: dict[str, Any] | None) -> bool:
+    return coaching_eligible({"label": seg.label, "review_status": seg.review_status,
+                              "review_flags": seg.review_flags_json, "quality_metadata": quality})
 
 
 def _serialize_session(db: Session, sess: PracticeSession) -> dict[str, Any]:
@@ -354,23 +254,28 @@ def _serialize_session(db: Session, sess: PracticeSession) -> dict[str, Any]:
         segments = list(
             db.scalars(
                 select(SwingSegment)
+                .options(selectinload(SwingSegment.pose_artifact))
                 .where(SwingSegment.video_id.in_(video_ids))
                 .order_by(SwingSegment.start_ms.asc())
             ).all()
         )
     valid_segments = [s for s in segments if s.label == "valid_swing" and s.review_status != "rejected"]
+    eligible_ids = [seg.id for seg in valid_segments
+                    if _segment_eligible(seg, seg.pose_artifact.quality_metadata if seg.pose_artifact else {})]
     scores: list[float] = []
-    for seg in valid_segments:
-        sc = db.scalar(
-            select(SwingScore)
-            .where(SwingScore.segment_id == seg.id)
-            .order_by(desc(SwingScore.computed_at))
-        )
-        if sc and sc.overall_nullable is not None:
-            scores.append(float(sc.overall_nullable))
-
-    avg_score = round(sum(scores) / len(scores), 1) if scores else None
-    best_score = round(max(scores), 1) if scores else None
+    versions: set[str] = set()
+    seen: set[str] = set()
+    if eligible_ids:
+        for score in db.scalars(select(SwingScore).where(SwingScore.segment_id.in_(eligible_ids))
+                                .order_by(desc(SwingScore.computed_at), desc(SwingScore.id))):
+            if score.segment_id in seen:
+                continue
+            seen.add(score.segment_id)
+            if score.overall_nullable is not None and score.coverage >= 0.70:
+                scores.append(score.overall_nullable)
+                versions.add(score.score_version)
+    avg_score = round(sum(scores) / len(scores), 1) if scores and len(versions) == 1 else None
+    best_score = max(scores) if scores and len(versions) == 1 else None
     needs_review_count = sum(1 for s in segments if s.review_status == "needs_review")
 
     video_items: list[dict[str, Any]] = []
@@ -429,6 +334,7 @@ def _serialize_session(db: Session, sess: PracticeSession) -> dict[str, Any]:
         "average_score": avg_score,
         "average_overall_score": avg_score,
         "best_score": best_score,
+        "score_versions": sorted(versions),
         "videos": video_items,
     }
 
@@ -494,399 +400,17 @@ def delete_session(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    sess = db.get(PracticeSession, session_id)
+    sess = db.get(PracticeSession, session_id, with_for_update=True)
     if not sess:
         raise APIError(404, "SESSION_NOT_FOUND", "找不到指定的練習場次")
     verify_owner(db, current_user, sess.owner_id, "practice_session", sess.id)
+    keys, uploads = collect_session_artifacts(db, sess)
+    pending = stage_dispatch(db, "gsl-maintenance", remove_session_artifacts, keys, uploads) if keys or uploads else None
     db.delete(sess)
     db.commit()
+    if keys or uploads:
+        dispatch_job(remove_session_artifacts, keys, uploads, dispatch_id=pending)
     return {"status": "deleted", "session_id": session_id}
-
-
-# ============================================================================
-# 4. Multipart Upload Lifecycle (Initiate / Sign / Upload Part / Complete / Abort)
-# ============================================================================
-
-
-@app.post("/api/uploads/initiate")
-def initiate_upload(
-    payload: UploadInitiateRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    s = get_settings()
-    sess = db.get(PracticeSession, payload.session_id)
-    if not sess:
-        raise APIError(404, "SESSION_NOT_FOUND", "找不到所屬的練習場次")
-    verify_owner(db, current_user, sess.owner_id, "practice_session", sess.id)
-
-    if payload.size_bytes > s.max_upload_bytes:
-        raise APIError(
-            413,
-            "UPLOAD_TOO_LARGE",
-            f"檔案大小超過單檔上限 ({s.max_upload_bytes} bytes)",
-        )
-
-    safe_name = sanitize_filename(payload.filename)
-    ext = Path(safe_name).suffix.lower()
-    if ext not in ALLOWED_VIDEO_EXTENSIONS:
-        raise APIError(
-            400,
-            "UNSUPPORTED_FILE_EXTENSION",
-            f"僅支援上傳 .MOV 或 .MP4 影片格式（收到: {ext or '無副檔名'}）",
-        )
-    if payload.mime_type.lower() not in ALLOWED_VIDEO_MIMES:
-        raise APIError(
-            400,
-            "UNSUPPORTED_MIME_TYPE",
-            f"不支援的 MIME 類型: {payload.mime_type}",
-        )
-
-    # 冪等檢查：若相同 owner + idempotency_key 已建立且未中止，直接回傳既有 Upload 與已上傳 Parts
-    if payload.idempotency_key:
-        existing_up = db.scalar(
-            select(Upload).where(
-                Upload.owner_id == current_user.id,
-                Upload.idempotency_key == payload.idempotency_key,
-            )
-        )
-        if existing_up and existing_up.state != "aborted":
-            uploaded_parts = db.scalars(
-                select(UploadPart)
-                .where(UploadPart.upload_id == existing_up.id)
-                .order_by(UploadPart.part_number.asc())
-            ).all()
-            return {
-                "upload_id": existing_up.id,
-                "video_id": existing_up.video_id,
-                "session_id": existing_up.session_id,
-                "storage_key": existing_up.storage_key,
-                "state": existing_up.state,
-                "part_size_bytes": existing_up.part_size_bytes,
-                "total_parts": existing_up.total_parts,
-                "uploaded_parts": [
-                    {
-                        "part_number": p.part_number,
-                        "etag": p.etag,
-                        "sha256": p.sha256,
-                        "size_bytes": p.size_bytes,
-                    }
-                    for p in uploaded_parts
-                ],
-                "idempotent_reused": True,
-            }
-
-    video = Video(
-        owner_id=current_user.id,
-        session_id=sess.id,
-        storage_key="",
-        original_name=safe_name,
-        mime=payload.mime_type,
-        size_bytes=payload.size_bytes,
-        sha256=payload.sha256,
-        ingest_status="uploading",
-    )
-    db.add(video)
-    db.flush()
-
-    storage_key = f"raw/{current_user.id}/{sess.id}/{video.id}/{safe_name}"
-    video.storage_key = storage_key
-
-    storage = get_storage_service()
-    s3_upload_id = storage.create_multipart_upload(storage_key, payload.mime_type)
-    total_parts = max(1, math.ceil(payload.size_bytes / payload.part_size_bytes))
-
-    upload = Upload(
-        owner_id=current_user.id,
-        session_id=sess.id,
-        video_id=video.id,
-        s3_upload_id=s3_upload_id,
-        storage_key=storage_key,
-        state="initiated",
-        part_size_bytes=payload.part_size_bytes,
-        total_parts=total_parts,
-        expected_size_bytes=payload.size_bytes,
-        expected_sha256=payload.sha256,
-        idempotency_key=payload.idempotency_key,
-        expires_at=utcnow() + timedelta(hours=24),
-    )
-    db.add(upload)
-    db.commit()
-    db.refresh(upload)
-
-    return {
-        "upload_id": upload.id,
-        "video_id": video.id,
-        "session_id": sess.id,
-        "storage_key": storage_key,
-        "state": upload.state,
-        "part_size_bytes": upload.part_size_bytes,
-        "total_parts": upload.total_parts,
-        "uploaded_parts": [],
-        "idempotent_reused": False,
-    }
-
-
-@app.get("/api/uploads/{upload_id}")
-def get_upload_status(
-    upload_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    up = db.get(Upload, upload_id)
-    if not up:
-        raise APIError(404, "UPLOAD_NOT_FOUND", "找不到上傳任務")
-    verify_owner(db, current_user, up.owner_id, "upload", up.id)
-    parts = db.scalars(
-        select(UploadPart).where(UploadPart.upload_id == up.id).order_by(UploadPart.part_number.asc())
-    ).all()
-    return {
-        "upload_id": up.id,
-        "video_id": up.video_id,
-        "state": up.state,
-        "part_size_bytes": up.part_size_bytes,
-        "total_parts": up.total_parts,
-        "uploaded_parts": [
-            {
-                "part_number": p.part_number,
-                "etag": p.etag,
-                "sha256": p.sha256,
-                "size_bytes": p.size_bytes,
-            }
-            for p in parts
-        ],
-    }
-
-
-@app.post("/api/uploads/{upload_id}/parts/sign")
-def sign_upload_part(
-    upload_id: str,
-    payload: UploadPartSignRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    up = db.get(Upload, upload_id)
-    if not up:
-        raise APIError(404, "UPLOAD_NOT_FOUND", "找不到上傳任務")
-    verify_owner(db, current_user, up.owner_id, "upload", up.id)
-    if up.state in ("completed", "aborted"):
-        raise APIError(400, "UPLOAD_INVALID_STATE", f"上傳任務狀態為 {up.state}，無法簽發分段 URL")
-
-    storage = get_storage_service()
-    presigned_s3_url = storage.sign_upload_part(up.storage_key, up.s3_upload_id, payload.part_number)
-    return {
-        "upload_id": up.id,
-        "part_number": payload.part_number,
-        "presigned_url": presigned_s3_url,
-        "proxy_upload_path": f"/api/uploads/{up.id}/parts/{payload.part_number}/content",
-        "expires_in": get_settings().presigned_url_ttl_seconds,
-    }
-
-
-@app.put("/api/uploads/{upload_id}/parts/{part_number}/content")
-async def upload_part_content(
-    upload_id: str,
-    part_number: int,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """支援瀏覽器/測試端分段上傳並寫入 S3 Multipart，同時記錄真實 ETag 與 SHA256 以支援斷點續傳。"""
-    up = db.get(Upload, upload_id)
-    if not up:
-        raise APIError(404, "UPLOAD_NOT_FOUND", "找不到上傳任務")
-    verify_owner(db, current_user, up.owner_id, "upload", up.id)
-    if up.state in ("completed", "aborted"):
-        raise APIError(400, "UPLOAD_INVALID_STATE", f"上傳狀態為 {up.state}，無法寫入分段")
-
-    body = await request.body()
-    if not body:
-        raise APIError(400, "EMPTY_PART_BODY", "分段內容不可為空")
-
-    storage = get_storage_service()
-    try:
-        part_info = storage.put_part_bytes(up.storage_key, up.s3_upload_id, part_number, body)
-    except Exception as exc:
-        err_str = str(exc)
-        if "XMinioStorageFull" in err_str or "Storage backend has reached its minimum free drive" in err_str:
-            raise APIError(
-                507,
-                "STORAGE_FULL",
-                "儲存空間已滿 (S3/MinIO Storage Full)。請釋放 Docker 容器空間，或於 .env 設定 STORAGE_PROVIDER=local 改用本機大容量硬碟 (享 160GB+ 空間)。",
-            ) from exc
-        raise APIError(500, "UPLOAD_PART_FAILED", f"寫入分段失敗: {exc}") from exc
-
-    existing_part = db.scalar(
-        select(UploadPart).where(
-            UploadPart.upload_id == up.id,
-            UploadPart.part_number == part_number,
-        )
-    )
-    if existing_part:
-        existing_part.etag = part_info["etag"]
-        existing_part.sha256 = part_info["sha256"]
-        existing_part.size_bytes = part_info["size_bytes"]
-        existing_part.uploaded_at = utcnow()
-    else:
-        db.add(
-            UploadPart(
-                upload_id=up.id,
-                part_number=part_number,
-                etag=part_info["etag"],
-                sha256=part_info["sha256"],
-                size_bytes=part_info["size_bytes"],
-            )
-        )
-
-    up.state = "uploading"
-    db.commit()
-    return {
-        "upload_id": up.id,
-        "part_number": part_number,
-        "etag": part_info["etag"],
-        "sha256": part_info["sha256"],
-        "size_bytes": part_info["size_bytes"],
-    }
-
-
-@app.post("/api/uploads/{upload_id}/complete")
-def complete_upload(
-    upload_id: str,
-    payload: UploadCompleteRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    up = db.get(Upload, upload_id)
-    if not up:
-        raise APIError(404, "UPLOAD_NOT_FOUND", "找不到上傳任務")
-    verify_owner(db, current_user, up.owner_id, "upload", up.id)
-
-    video = db.get(Video, up.video_id)
-    if not video:
-        raise APIError(404, "VIDEO_NOT_FOUND", "找不到對應影片")
-
-    # 冪等支援：若已完成則直接回傳完成狀態與影片 metadata
-    if up.state == "completed":
-        return {
-            "upload_id": up.id,
-            "video_id": video.id,
-            "state": "completed",
-            "duration_ms": video.duration_ms,
-            "width": video.width,
-            "height": video.height,
-            "rotation": video.rotation,
-            "codec": video.codec,
-            "is_vfr": video.is_vfr,
-            "idempotent_reused": True,
-        }
-
-    if up.state == "aborted":
-        raise APIError(400, "UPLOAD_ABORTED", "此上傳已被中止，無法完成")
-
-    # 合併客戶端傳入或資料庫已記錄之 Parts
-    db_parts = db.scalars(
-        select(UploadPart).where(UploadPart.upload_id == up.id).order_by(UploadPart.part_number.asc())
-    ).all()
-    part_map: dict[int, dict[str, Any]] = {
-        p.part_number: {"part_number": p.part_number, "etag": p.etag} for p in db_parts
-    }
-    for cp in payload.parts:
-        part_map[cp.part_number] = {"part_number": cp.part_number, "etag": cp.etag}
-
-    if not part_map:
-        raise APIError(400, "UPLOAD_NO_PARTS", "尚未上傳任何分段，無法完成合併")
-
-    storage = get_storage_service()
-    try:
-        head_info = storage.complete_multipart_upload(
-            up.storage_key, up.s3_upload_id, list(part_map.values())
-        )
-    except Exception as exc:
-        err_str = str(exc)
-        if "XMinioStorageFull" in err_str or "Storage backend has reached its minimum free drive" in err_str:
-            raise APIError(
-                507,
-                "STORAGE_FULL",
-                "儲存空間已滿 (S3/MinIO Storage Full)。請釋放 Docker 容器空間，或於 .env 設定 STORAGE_PROVIDER=local 改用本機大容量硬碟 (享 160GB+ 空間)。",
-            ) from exc
-        raise APIError(400, "STORAGE_COMPLETE_FAILED", f"分段合併失敗: {exc}") from exc
-
-    # 下載至暫存進行 ffprobe 完整性與時長檢查（拒絕損毀檔、空檔或超過 30 分鐘限制之影片）
-    s = get_settings()
-    with tempfile.TemporaryDirectory(prefix="gsl_verify_") as tmp_dir:
-        ext = Path(video.original_name).suffix or ".mp4"
-        local_file = Path(tmp_dir) / f"verify{ext}"
-        storage.download_to_path(up.storage_key, local_file)
-        try:
-            meta = probe_video_file(local_file, collect_pts=False)
-        except VideoProbeError as exc:
-            video.ingest_status = "corrupt"
-            up.state = "failed"
-            db.commit()
-            raise APIError(422, "INVALID_VIDEO_MEDIA", str(exc)) from exc
-
-        if meta.duration_ms > s.max_video_duration_sec * 1000:
-            video.ingest_status = "rejected_duration"
-            up.state = "failed"
-            db.commit()
-            raise APIError(
-                422,
-                "VIDEO_DURATION_EXCEEDED",
-                f"影片時長 ({meta.duration_ms / 1000:.1f}s) 超過系統上限 ({s.max_video_duration_sec}s)",
-            )
-
-        video.size_bytes = int(head_info["size_bytes"])
-        video.duration_ms = meta.duration_ms
-        video.width = meta.width
-        video.height = meta.height
-        video.rotation = meta.rotation
-        video.fps_num = meta.fps_num
-        video.fps_den = meta.fps_den
-        video.is_vfr = meta.is_vfr
-        video.codec = meta.codec
-        video.has_audio = meta.has_audio
-        if payload.sha256:
-            video.sha256 = payload.sha256
-        video.ingest_status = "uploaded"
-        up.state = "completed"
-        db.commit()
-
-    return {
-        "upload_id": up.id,
-        "video_id": video.id,
-        "state": "completed",
-        "size_bytes": video.size_bytes,
-        "duration_ms": video.duration_ms,
-        "width": video.width,
-        "height": video.height,
-        "rotation": video.rotation,
-        "fps": round(video.fps_num / max(1, video.fps_den), 2),
-        "codec": video.codec,
-        "is_vfr": video.is_vfr,
-        "idempotent_reused": False,
-    }
-
-
-@app.post("/api/uploads/{upload_id}/abort")
-def abort_upload(
-    upload_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, str]:
-    up = db.get(Upload, upload_id)
-    if not up:
-        raise APIError(404, "UPLOAD_NOT_FOUND", "找不到上傳任務")
-    verify_owner(db, current_user, up.owner_id, "upload", up.id)
-    if up.state == "completed":
-        raise APIError(400, "UPLOAD_ALREADY_COMPLETED", "已完成的上傳無法中止")
-
-    get_storage_service().abort_multipart_upload(up.storage_key, up.s3_upload_id)
-    up.state = "aborted"
-    video = db.get(Video, up.video_id)
-    if video:
-        video.ingest_status = "aborted"
-    db.commit()
-    return {"status": "aborted", "upload_id": up.id}
 
 
 # ============================================================================
@@ -907,7 +431,10 @@ def get_video_info(
 
     storage = get_storage_service()
     play_key = video.proxy_storage_key or video.storage_key
-    presigned_url = storage.generate_presigned_get_url(play_key)
+    presigned_url = (
+        None if video.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted", "expired"}
+        else storage.generate_presigned_get_url(play_key)
+    )
 
     return {
         "id": video.id,
@@ -934,6 +461,7 @@ def get_video_info(
 def stream_video(
     video_id: str,
     request: Request,
+    source: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -943,8 +471,18 @@ def stream_video(
         raise APIError(404, "VIDEO_NOT_FOUND", "找不到指定的影片")
     verify_owner(db, current_user, video.owner_id, "video", video.id)
 
+    if video.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted", "expired"}:
+        raise APIError(409, "MEDIA_NOT_READY", "原片尚未通過驗證")
     storage = get_storage_service()
-    candidates = [k for k in [video.proxy_storage_key, video.storage_key] if k]
+    if source == "original":
+        # P1-C: Studio 專用 source=original 嚴格 original-only，絕不自動 fallback 到 proxy
+        candidates = [video.storage_key] if video.storage_key else []
+    elif source == "proxy":
+        candidates = [video.proxy_storage_key] if video.proxy_storage_key else []
+    else:
+        # 預設播放器優先讀取 proxy，fallback 到原片
+        candidates = [k for k in [video.proxy_storage_key, video.storage_key] if k]
+
     head = None
     target_key = None
     for k in candidates:
@@ -956,54 +494,87 @@ def stream_video(
             continue
 
     if not head or not target_key:
+        if source == "original":
+            raise APIError(404, "ORIGINAL_VIDEO_NOT_FOUND", "找不到高解析原始影片檔案，無法提供原片串流")
         raise APIError(404, "STORAGE_OBJECT_NOT_FOUND", "物件儲存中找不到影片檔案，可能伺服器重新啟動中")
 
-    total_size = int(head["size_bytes"])
-    range_header = request.headers.get("range") or request.headers.get("Range")
-
-    if range_header and range_header.startswith("bytes="):
-        byte_range = range_header.replace("bytes=", "").strip()
-        start_str, end_str = (byte_range.split("-", 1) + [""])[:2]
-        start_byte = int(start_str) if start_str else 0
-        end_byte = int(end_str) if end_str else min(total_size - 1, start_byte + 4 * 1024 * 1024 - 1)
-        end_byte = min(end_byte, total_size - 1)
-        if start_byte >= total_size or start_byte > end_byte:
-            return Response(
-                status_code=416,
-                headers={"Content-Range": f"bytes */{total_size}"},
-            )
-        obj = storage.get_object_range(target_key, start_byte, end_byte)
-        chunk_len = end_byte - start_byte + 1
-        return StreamingResponse(
-            obj["body"].iter_chunks(chunk_size=256 * 1024),
-            status_code=206,
-            media_type="video/mp4",
-            headers={
-                "Content-Range": f"bytes {start_byte}-{end_byte}/{total_size}",
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(chunk_len),
-                "Cache-Control": "private, max-age=300",
-            },
-        )
-
-    obj = storage.get_object_range(target_key)
-    return StreamingResponse(
-        obj["body"].iter_chunks(chunk_size=256 * 1024),
-        status_code=200,
-        media_type="video/mp4",
-        headers={
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(total_size),
-            "Cache-Control": "private, max-age=300",
-        },
+    return stream_media(
+        storage, target_key, int(head["size_bytes"]),
+        str(head.get("content_type") or "video/mp4"), request.headers.get("range"),
+        media_source="original" if target_key == video.storage_key else "proxy",
     )
+
+
+def _authorize_storage_key(db: Session, current_user: User, key: str) -> None:
+    clean_key = key.strip("/")
+    if not clean_key or "\x00" in clean_key or ".." in Path(clean_key).parts:
+        raise APIError(400, "INVALID_STORAGE_KEY", "無效的儲存物件鍵值")
+
+    parts = clean_key.split("/")
+    prefix = parts[0]
+
+    if prefix == "references" and db.scalar(
+        select(ReferenceSwing.id).where(ReferenceSwing.storage_key.in_([key, clean_key])).limit(1)
+    ):
+        return
+
+    if prefix == "tracer" and len(parts) >= 3 and parts[1] == "tracks":
+        project = db.scalar(
+            select(TracerProject).join(TracerTrackRevision).where(
+                TracerProject.id == parts[2], TracerTrackRevision.storage_key.in_([key, clean_key]),
+            )
+        )
+        if project is not None:
+            verify_owner(db, current_user, project.owner_id, "tracer_project", project.id)
+            return
+
+    vid = db.scalar(
+        select(Video).where(
+            (Video.storage_key == key)
+            | (Video.proxy_storage_key == key)
+            | (Video.thumbnail_storage_key == key)
+            | (Video.storage_key == clean_key)
+            | (Video.proxy_storage_key == clean_key)
+            | (Video.thumbnail_storage_key == clean_key)
+        )
+    )
+    if vid is not None:
+        verify_owner(db, current_user, vid.owner_id, "video", vid.id)
+        if vid.ingest_status in {"uploading", "uploaded_pending_validation", "corrupt", "rejected_duration", "aborted", "expired"}:
+            raise APIError(409, "MEDIA_NOT_READY", "原片尚未通過驗證")
+        return
+
+    exp = db.scalar(
+        select(ExportJob).where(ExportJob.storage_key.in_([key, clean_key]), ExportJob.state == "completed")
+    )
+    if exp is not None:
+        verify_owner(db, current_user, exp.owner_id, "export", exp.id)
+        require_unexpired(exp.expires_at)
+        return
+
+    texp = db.scalar(
+        select(TracerExportJob).where(
+            (TracerExportJob.mp4_storage_key == key)
+            | (TracerExportJob.sidecar_storage_key == key)
+            | (TracerExportJob.mp4_storage_key == clean_key)
+            | (TracerExportJob.sidecar_storage_key == clean_key)
+        )
+    )
+    if texp is not None and texp.state == "completed":
+        verify_owner(db, current_user, texp.owner_id, "tracer_export", texp.id)
+        require_unexpired(texp.expires_at)
+        return
+
+    raise APIError(403, "RESOURCE_FORBIDDEN", "您沒有權限存取此儲存物件")
 
 
 @app.get("/api/storage/file")
 def get_storage_file(
     key: str = Query(...),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> Response:
+    _authorize_storage_key(db, current_user, key)
     storage = get_storage_service()
     try:
         head = storage.head_object(key)
@@ -1013,7 +584,7 @@ def get_storage_file(
             media_type=head.get("content_type", "application/octet-stream"),
         )
     except Exception as exc:
-        raise APIError(404, "STORAGE_FILE_NOT_FOUND", f"找不到指定儲存物件: {exc}") from exc
+        raise APIError(404, "STORAGE_FILE_NOT_FOUND", "找不到指定儲存物件") from exc
 
 
 # ============================================================================
@@ -1029,11 +600,17 @@ def enqueue_video_analysis(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """冪等排入背景分析任務：若該影片已有 queued 或活躍 running 任務且未指定 force，直接回傳既有 Job。"""
-    video = db.get(Video, video_id)
+    video = db.get(Video, video_id, with_for_update=True)
     if not video:
         raise APIError(404, "VIDEO_NOT_FOUND", "找不到指定的影片")
     verify_owner(db, current_user, video.owner_id, "video", video.id)
 
+    if video.ingest_status in {"uploading", "corrupt", "rejected_duration", "aborted", "expired"}:
+        raise APIError(409, "VIDEO_NOT_READY", "原片尚未成功驗證")
+    if force and db.scalar(select(AnalysisJob.id).where(
+        AnalysisJob.video_id == video.id, AnalysisJob.status.in_(["queued", "running"])
+    ).limit(1)):
+        raise APIError(409, "ANALYSIS_IN_PROGRESS", "目前已有分析工作")
     if not force:
         existing_job = db.scalar(
             select(AnalysisJob)
@@ -1044,21 +621,11 @@ def enqueue_video_analysis(
             .order_by(desc(AnalysisJob.created_at))
         )
         if existing_job:
-            # 若為 running 但 heartbeat 逾時超過 180 秒，允許往下建立或重啟
-            is_stale = (
-                existing_job.status == "running"
-                and existing_job.heartbeat_at is not None
-                and (utcnow() - existing_job.heartbeat_at).total_seconds() > 180
-            )
-            if not is_stale:
-                return {
-                    "job_id": existing_job.id,
-                    "video_id": video.id,
-                    "status": existing_job.status,
-                    "stage": existing_job.stage,
-                    "progress": existing_job.progress,
-                    "idempotent_reused": True,
-                }
+            return {
+                "job_id": existing_job.id, "video_id": video.id,
+                "status": existing_job.status, "stage": existing_job.stage,
+                "progress": existing_job.progress, "idempotent_reused": True,
+            }
 
     s = get_settings()
     job = AnalysisJob(
@@ -1080,13 +647,19 @@ def enqueue_video_analysis(
         ],
     )
     db.add(job)
+    db.flush()
+    pending = stage_dispatch(db, "gsl-analysis", run_video_analysis_job, job.id)
+    job.rq_job_id = f"gsl-{pending}" if pending else "inline"
     db.commit()
     db.refresh(job)
 
-    rq_id = _dispatch_analysis_job(job.id)
-    if rq_id:
-        job.rq_job_id = rq_id
-        db.commit()
+    try:
+        dispatch_job(run_video_analysis_job, job.id, dispatch_id=pending)
+    except Exception:
+        job.status = "failed"
+        job.error_code = "QUEUE_UNAVAILABLE"
+        job.error_message = "無法派送分析，請稍後重試"
+    db.commit()
 
     return {
         "job_id": job.id,
@@ -1140,7 +713,7 @@ def retry_job(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    job = db.get(AnalysisJob, job_id)
+    job = db.get(AnalysisJob, job_id, with_for_update=True)
     if not job:
         raise APIError(404, "JOB_NOT_FOUND", "找不到指定的背景任務")
     verify_owner(db, current_user, job.owner_id, "analysis_job", job.id)
@@ -1152,13 +725,7 @@ def retry_job(
             f"此任務已達最大重試次數上限 ({job.max_attempts} 次)",
         )
 
-    is_stale_running = False
-    if job.status == "running" and job.heartbeat_at is not None:
-        hb = job.heartbeat_at if job.heartbeat_at.tzinfo else job.heartbeat_at.replace(tzinfo=UTC)
-        if (utcnow() - hb).total_seconds() > 60:
-            is_stale_running = True
-
-    if job.status not in ("failed", "cancelled") and not is_stale_running:
+    if job.status not in ("failed", "cancelled"):
         raise APIError(400, "JOB_NOT_RETRYABLE", f"目前狀態 ({job.status}) 無需重試")
 
     job.status = "queued"
@@ -1176,12 +743,17 @@ def retry_job(
         }
     )
     job.logs_json = logs
+    pending = stage_dispatch(db, "gsl-analysis", run_video_analysis_job, job.id)
+    job.rq_job_id = f"gsl-{pending}" if pending else "inline"
     db.commit()
 
-    rq_id = _dispatch_analysis_job(job.id)
-    if rq_id:
-        job.rq_job_id = rq_id
-        db.commit()
+    try:
+        dispatch_job(run_video_analysis_job, job.id, dispatch_id=pending)
+    except Exception:
+        job.status = "failed"
+        job.error_code = "QUEUE_UNAVAILABLE"
+        job.error_message = "無法派送分析，請稍後重試"
+    db.commit()
 
     return {
         "id": job.id,
@@ -1197,7 +769,7 @@ def cancel_job(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    job = db.get(AnalysisJob, job_id)
+    job = db.get(AnalysisJob, job_id, with_for_update=True)
     if not job:
         raise APIError(404, "JOB_NOT_FOUND", "找不到指定的背景任務")
     verify_owner(db, current_user, job.owner_id, "analysis_job", job.id)
@@ -1235,7 +807,7 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
     score = db.scalar(
         select(SwingScore)
         .where(SwingScore.segment_id == seg.id)
-        .order_by(desc(SwingScore.computed_at))
+        .order_by(desc(SwingScore.computed_at), desc(SwingScore.id))
     )
     artifact = db.scalar(select(PoseArtifact).where(PoseArtifact.segment_id == seg.id))
     feedbacks = db.scalars(
@@ -1259,14 +831,10 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
 
     cov_val = score.coverage if score else 0.0
     q_meta = (artifact.quality_metadata if artifact and artifact.quality_metadata else {}) or {}
-    r_flags = seg.review_flags_json or []
-    is_unreliable = bool(
-        q_meta.get("unreliable_for_ranking", False)
-        or q_meta.get("is_ambiguous", False)
-        or "candidate_ambiguous" in r_flags
-        or "timing_anomaly" in r_flags
-        or seg.review_status == "needs_review"
-    )
+    is_unreliable = not _segment_eligible(seg, q_meta)
+    if is_unreliable:
+        score = None
+        cov_val = 0.0
     base: dict[str, Any] = {
         "id": seg.id,
         "video_id": seg.video_id,
@@ -1298,13 +866,14 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
         "notes": seg.notes,
         "top_time_ms": event_map.get("top"),
         "impact_time_ms": event_map.get("impact_estimated"),
-        "overall_score": score.overall_nullable if score else None,
+        "finish_time_ms": event_map.get("finish"),
+        "overall_score": score.overall_nullable if score and score.coverage >= 0.70 else None,
         "ig_visual_score": score.ig_visual_score if score else None,
         "partial_score": score.partial_score if score else True,
         "coverage": cov_val,
         "coverage_ratio": cov_val,
-        "score_version": score.score_version if score else "score-v1",
-        "score_explanation": score.explanation if score else "",
+        "score_version": score.score_version if score else "",
+        "score_explanation": "事件或影像品質待確認，請先核對關鍵影格。" if is_unreliable else (score.explanation if score else ""),
         "subscores": score.subscores_json if score else {},
         "ball_trajectory": (
             q_meta.get("ball_trajectory", [])
@@ -1338,11 +907,11 @@ def _serialize_segment(db: Session, seg: SwingSegment, include_detail: bool = Fa
         ],
         "action_differences": [
             d.model_dump()
-            for d in compute_swing_action_differences(
+            for d in (compute_swing_action_differences(
                 subscores=score.subscores_json if score else {},
-                events=[{"event_name": e.event_name, "time_ms": e.time_ms} for e in events],
+                events=[{"event_name": e.event_name, "time_ms": e.time_ms, "confidence": e.confidence} for e in events],
                 metrics=[{"metric_key": m.metric_key, "value": m.value} for m in metrics],
-            )
+            ) if not is_unreliable and seg.label == "valid_swing" else [])
         ],
     }
 
@@ -1406,7 +975,7 @@ def list_video_swings(
 
 
 def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) -> None:
-    """當使用者手動新增或拉動揮桿邊界時，針對新時間區段重新執行精掃與 Score v1 計算。"""
+    """當使用者手動新增或拉動揮桿邊界時，以原片重新精掃及計分。"""
     s = get_settings()
     storage = get_storage_service()
     user_setting = db.scalar(select(UserSetting).where(UserSetting.owner_id == video.owner_id))
@@ -1417,7 +986,7 @@ def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) ->
     )
 
     with tempfile.TemporaryDirectory(prefix="gsl_manual_seg_") as tmp_dir:
-        src_key = video.proxy_storage_key or video.storage_key
+        src_key = video.storage_key
         local_v = Path(tmp_dir) / "video.mp4"
         try:
             storage.download_to_path(src_key, local_v)
@@ -1431,68 +1000,83 @@ def _reanalyze_segment_in_place(db: Session, video: Video, seg: SwingSegment) ->
         except Exception:
             cand = None
 
-        if cand:
-            for old_ev in list(seg.events):
-                db.delete(old_ev)
-            for old_m in list(seg.metrics):
-                db.delete(old_m)
-            for old_sc in list(seg.scores):
-                db.delete(old_sc)
+        if cand is None:
+            # Keep the manual window, but old observations no longer describe its boundaries.
+            for record in [*seg.events, *seg.metrics, *seg.scores]:
+                db.delete(record)
             if seg.pose_artifact:
                 db.delete(seg.pose_artifact)
-            db.flush()
+            seg.review_status = "needs_review"
+            seg.confidence = 0.0
+            return
 
-            for ev in cand.events:
-                db.add(
-                    SwingEvent(
-                        segment_id=seg.id,
-                        event_name=ev.event_name,
-                        time_ms=ev.time_ms,
-                        confidence=ev.confidence,
-                        detection_source="manual_calibrated",
-                        model_version=ev.model_version,
-                        rationale=ev.rationale,
-                    )
-                )
-            for m in cand.metrics:
-                db.add(
-                    SwingMetric(
-                        segment_id=seg.id,
-                        metric_key=m["metric_key"],
-                        value=m["value"],
-                        unit=m["unit"],
-                        confidence=m["confidence"],
-                        source=m["source"],
-                        observability=m["observability"],
-                    )
-                )
+        seg.confidence = cand.confidence
+        seg.review_flags_json = cand.review_flags
+        if cand.review_status == "needs_review":
+            seg.review_status = "needs_review"
+        for old_ev in list(seg.events):
+            db.delete(old_ev)
+        for old_m in list(seg.metrics):
+            db.delete(old_m)
+        for old_sc in list(seg.scores):
+            db.delete(old_sc)
+        if seg.pose_artifact:
+            db.delete(seg.pose_artifact)
+        db.flush()
+
+        for ev in cand.events:
             db.add(
-                PoseArtifact(
+                SwingEvent(
                     segment_id=seg.id,
-                    storage_key=None,
-                    quality_metadata=cand.quality_metadata,
-                    keyframes_json=cand.keyframes,
+                    event_name=ev.event_name,
+                    time_ms=ev.time_ms,
+                    confidence=ev.confidence,
+                    detection_source="manual_calibrated",
+                    model_version=ev.model_version,
+                    rationale=ev.rationale,
                 )
             )
-            score_res = compute_swing_score(
-                metrics=cand.metrics,
+        for m in cand.metrics:
+            db.add(
+                SwingMetric(
+                    segment_id=seg.id,
+                    metric_key=m["metric_key"],
+                    value=m["value"],
+                    unit=m["unit"],
+                    confidence=m["confidence"],
+                    source=m["source"],
+                    observability=m["observability"],
+                )
+            )
+        db.add(
+            PoseArtifact(
+                segment_id=seg.id,
+                storage_key=None,
                 quality_metadata=cand.quality_metadata,
-                weights=custom_weights,
-                score_version=s.scoring_version,
+                keyframes_json=cand.keyframes,
             )
-            db.add(
-                SwingScore(
-                    segment_id=seg.id,
-                    score_version=score_res.score_version,
-                    overall_nullable=score_res.overall_nullable,
-                    ig_visual_score=score_res.ig_visual_score,
-                    partial_score=score_res.partial_score,
-                    subscores_json=score_res.subscores,
-                    coverage=score_res.coverage,
-                    confidence=score_res.confidence,
-                    explanation=score_res.explanation,
-                )
+        )
+        score_res = compute_swing_score(
+            metrics=cand.metrics,
+            quality_metadata=cand.quality_metadata,
+            weights=custom_weights,
+            score_version=s.scoring_version,
+            label=seg.label,
+            tempo_sample=scoring_tempo_sample(db, video, [cand], exclude_segment_id=seg.id),
+        )
+        db.add(
+            SwingScore(
+                segment_id=seg.id,
+                score_version=score_res.score_version,
+                overall_nullable=score_res.overall_nullable,
+                ig_visual_score=score_res.ig_visual_score,
+                partial_score=score_res.partial_score,
+                subscores_json=score_res.subscores,
+                coverage=score_res.coverage,
+                confidence=score_res.confidence,
+                explanation=score_res.explanation,
             )
+        )
 
 
 @app.post("/api/videos/{video_id}/swings", status_code=201)
@@ -1510,6 +1094,7 @@ def create_manual_swing(
     if payload.end_ms <= payload.start_ms:
         raise APIError(400, "INVALID_TIME_RANGE", "結束時間必須大於開始時間")
 
+    lock_tempo_session(db, video.session_id)
     existing_count = len(
         db.scalars(select(SwingSegment).where(SwingSegment.video_id == video.id)).all()
     )
@@ -1521,8 +1106,8 @@ def create_manual_swing(
         end_ms=payload.end_ms,
         label=payload.label,
         ball_strike_status=payload.ball_strike_status,
-        confidence=0.95,
-        review_status="confirmed",
+        confidence=0.0,
+        review_status="needs_review" if payload.label == "swing_candidate" else "confirmed",
         review_flags_json=[],
         version=get_settings().analysis_model_version,
         manual_override=True,
@@ -1532,6 +1117,7 @@ def create_manual_swing(
     db.flush()
 
     _reanalyze_segment_in_place(db, video, seg)
+    refresh_session_tempo(db, video)
     db.add(
         AnalysisFeedback(
             owner_id=current_user.id,
@@ -1661,21 +1247,10 @@ def get_swing_deep_insight(
     serialized = _serialize_segment(db, seg, include_detail=True)
     action_diffs = [ActionDifference(**d) for d in serialized.get("action_differences", [])]
     target_diff = next((d for d in action_diffs if d.id == diff_id), None)
-    if not target_diff:
-        if action_diffs:
-            target_diff = action_diffs[0]
-        else:
-            target_diff = ActionDifference(
-                id="default_diff",
-                title="動作協調與穩定性分析",
-                phase="top",
-                time_ms=seg.start_ms,
-                magnitude="基準動作",
-                evidence_text="依據可觀測 2D 關節座標分析。",
-                suggested_cue="維持體感流暢度。",
-                retest_target="完成揮桿穩定平衡。",
-                confidence=0.85,
-            )
+    if target_diff is None:
+        if diff_id or not action_diffs:
+            raise APIError(422, "INSUFFICIENT_COACH_EVIDENCE", "這一球目前沒有可用的動作證據")
+        target_diff = action_diffs[0]
 
     report = generate_deep_vision_insight(target_diff, serialized)
     return report.model_dump()
@@ -1693,6 +1268,7 @@ def patch_swing_segment(
         raise APIError(404, "SWING_NOT_FOUND", "找不到指定的揮桿片段")
     verify_owner(db, current_user, seg.owner_id, "swing_segment", seg.id)
 
+    lock_tempo_session(db, seg.video.session_id)
     before_state = {
         "start_ms": seg.start_ms,
         "end_ms": seg.end_ms,
@@ -1716,13 +1292,13 @@ def patch_swing_segment(
     if payload.label is not None:
         seg.label = payload.label
         if payload.label == "practice_swing" and payload.ball_strike_status is None:
-            seg.ball_strike_status = "no_ball"
+            seg.ball_strike_status = "strike_unknown"
     if payload.ball_strike_status is not None:
         seg.ball_strike_status = payload.ball_strike_status
     if payload.review_status is not None:
         seg.review_status = payload.review_status
-    else:
-        seg.review_status = "confirmed"
+    elif payload.label is not None and payload.label != before_state["label"]:
+        seg.review_status = "needs_review" if payload.label == "swing_candidate" else "confirmed"
     if payload.notes is not None:
         seg.notes = payload.notes
 
@@ -1731,6 +1307,9 @@ def patch_swing_segment(
     video = db.get(Video, seg.video_id)
     if boundaries_changed and video:
         _reanalyze_segment_in_place(db, video, seg)
+
+    if video and (boundaries_changed or seg.label != before_state["label"] or seg.review_status != before_state["review_status"]):
+        refresh_session_tempo(db, video)
 
     after_state = {
         "start_ms": seg.start_ms,
@@ -1777,7 +1356,10 @@ def delete_swing_segment(
             metadata_json={"start_ms": seg.start_ms, "end_ms": seg.end_ms},
         )
     )
+    video = seg.video
+    lock_tempo_session(db, video.session_id)
     db.delete(seg)
+    refresh_session_tempo(db, video)
     db.commit()
     return {"status": "deleted", "swing_id": swing_id}
 
@@ -1858,9 +1440,13 @@ async def get_session_report(
             db.scalars(
                 select(SwingSegment)
                 .where(SwingSegment.video_id.in_(video_ids))
-                .order_by(SwingSegment.sequence_no.asc(), SwingSegment.start_ms.asc())
+                .order_by(SwingSegment.start_ms.asc())
             ).all()
         )
+
+    # 各影片的 sequence_no 都由 1 開始，不能交錯排序後推論前後半場。
+    video_order = {video_id: index for index, video_id in enumerate(video_ids)}
+    segments.sort(key=lambda segment: (video_order[segment.video_id], segment.start_ms))
 
     serialized_swings = [_serialize_segment(db, s, include_detail=False) for s in segments]
     valid_swings = [
@@ -1868,14 +1454,15 @@ async def get_session_report(
     ]
     practice_swings = [s for s in serialized_swings if s["label"] == "practice_swing"]
     needs_review = [s for s in serialized_swings if s["review_status"] == "needs_review"]
-    scorable_swings = [s for s in serialized_swings if s["overall_score"] is not None]
+    scorable_swings = [s for s in serialized_swings if s["overall_score"] is not None and coaching_eligible(s)]
 
     overall_scores = [float(s["overall_score"]) for s in scorable_swings]
-    avg_overall = round(sum(overall_scores) / len(overall_scores), 1) if overall_scores else None
+    avg_overall = round(sum(overall_scores) / len(overall_scores), 1) if overall_scores and len({x["score_version"] for x in scorable_swings}) == 1 else None
 
     # 計算前半場 vs 後半場趨勢
     trend_delta: float | None = None
-    if len(overall_scores) >= 2:
+    score_versions = {s["score_version"] for s in scorable_swings}
+    if len(overall_scores) >= 6 and len(score_versions) == 1:
         mid = len(overall_scores) // 2
         first_half = sum(overall_scores[:mid]) / len(overall_scores[:mid])
         second_half = sum(overall_scores[mid:]) / len(overall_scores[mid:])
@@ -1889,7 +1476,7 @@ async def get_session_report(
             for s in scorable_swings
             if skey in s.get("subscores", {}) and s["subscores"][skey].get("score") is not None
         ]
-        subscore_averages[skey] = round(sum(vals) / len(vals), 1) if vals else None
+        subscore_averages[skey] = round(sum(vals) / len(vals), 1) if vals and len(score_versions) == 1 else None
 
     # 取得使用者手動精選與排除設定
     fav_rows = db.scalars(select(Favorite).where(Favorite.owner_id == current_user.id)).all()
@@ -1899,11 +1486,15 @@ async def get_session_report(
     ]
     rankings = rank_session_swings(serialized_swings, favorites=fav_dicts, top_k=5)
 
+    prior_ratios, current_ratios = club_tempo_ratios(db, sess)
+
     # AI / 規則式教練分析報告
     user_setting = db.scalar(select(UserSetting).where(UserSetting.owner_id == current_user.id))
     s_cfg = get_settings()
     provider_type = (user_setting.llm_provider if user_setting else None) or s_cfg.llm_provider
-    api_key = (user_setting.llm_api_key_secret if user_setting else None) or s_cfg.llm_api_key
+    external_allowed = s_cfg.enable_external_llm and s_cfg.app_env != "production"
+    configured_key = s_cfg.gemini_api_key if provider_type == "gemini" else s_cfg.llm_api_key
+    api_key = (user_setting.llm_api_key_secret if user_setting else None) or configured_key
 
     summary_dict = {
         "session_id": sess.id,
@@ -1914,12 +1505,17 @@ async def get_session_report(
         "practice_swings": len(practice_swings),
         "scorable_ratio": round(len(scorable_swings) / max(1, len(valid_swings)), 3),
         "average_overall_score": avg_overall,
+        "personal_tempo": {"club": sess.club, "current": asdict(TempoSample.from_ratios(current_ratios)),
+                           "prior": asdict(TempoSample.from_ratios(prior_ratios))},
+        "score_versions": sorted(score_versions),
         "trend_delta": trend_delta,
+        "trend_sample_count": len(scorable_swings),
+        "trend_status": "available" if trend_delta is not None else "insufficient_comparable_swings",
         "subscore_averages": subscore_averages,
     }
 
     coach_provider: GolfCoachProvider
-    if s_cfg.enable_external_llm and provider_type == "gemini" and api_key:
+    if external_allowed and provider_type == "gemini" and api_key:
         chosen_model = (
             (user_setting.llm_model.strip() if user_setting and user_setting.llm_model else None)
             or s_cfg.gemini_model
@@ -1929,27 +1525,44 @@ async def get_session_report(
             api_key=api_key,
             model=chosen_model,
         )
-    elif s_cfg.enable_external_llm and provider_type == "openai-compatible" and api_key:
+    elif external_allowed and provider_type == "openai-compatible" and api_key:
         coach_provider = OpenAICompatibleCoachProvider(
             api_key=api_key,
-            base_url=(user_setting.llm_base_url if user_setting else s_cfg.llm_base_url),
+            base_url=s_cfg.llm_base_url,
             model=(user_setting.llm_model if user_setting else s_cfg.llm_model),
-            max_budget_usd=max(1.0, s_cfg.llm_max_budget_usd),
+            max_budget_usd=s_cfg.llm_max_budget_usd,
         )
     else:
         coach_provider = RuleBasedCoachProvider()
 
     regenerate = request.query_params.get("regenerate") in ("true", "1")
-    active_provider = provider_type if s_cfg.enable_external_llm else "none"
-    cache_key = f"{sess.id}:{len(serialized_swings)}:{active_provider}"
+    active_provider = provider_type if external_allowed and api_key else "none"
+    evidence = json.dumps([summary_dict, serialized_swings], sort_keys=True, default=str)
+    evidence_hash = hashlib.sha256(evidence.encode()).hexdigest()
+    cache_key = f"{sess.owner_id}:{sess.id}:{active_provider}:{evidence_hash}"
 
     if not regenerate and cache_key in _COACH_REPORT_CACHE:
         coach_report_data = _COACH_REPORT_CACHE[cache_key]
     else:
         coach_report = await coach_provider.generate_feedback(summary_dict, serialized_swings)
         coach_report_data = coach_report.model_dump()
+        if len(_COACH_REPORT_CACHE) >= 128:
+            _COACH_REPORT_CACHE.pop(next(iter(_COACH_REPORT_CACHE)))
         _COACH_REPORT_CACHE[cache_key] = coach_report_data
 
+    # Only persisted events from the caller's eligible swings can become playback links.
+    evidence_by_id = {s["id"]: s for s in serialized_swings if coaching_eligible(s)}
+    review_focus = None
+    links = [(d, d["focus_area"], d["action_cue"]) for d in coach_report_data["priority_fixes"]]
+    links.extend((o, o["title"], o["detail"]) for o in coach_report_data["observations"])
+    for item, title, cue in links:
+        swing = evidence_by_id.get(item.get("segment_id"))
+        if swing and any(e["time_ms"] == item.get("time_ms") and e["confidence"] >= 0.65
+                         and swing["start_ms"] <= e["time_ms"] <= swing["end_ms"] for e in swing["events"]):
+            review_focus = {"segment_id": swing["id"], "video_id": swing["video_id"],
+                            "sequence_no": swing["sequence_no"], "time_ms": item["time_ms"],
+                            "title": title, "cue": cue}
+            break
     return {
         "session": _serialize_session(db, sess),
         "summary": summary_dict,
@@ -1958,6 +1571,7 @@ async def get_session_report(
         "rankings": rankings,
         "favorites": fav_dicts,
         "coach_report": coach_report_data,
+        "review_focus": review_focus,
     }
 
 
@@ -1980,14 +1594,15 @@ def create_export(
             )
         )
         if existing_exp:
+            state = visible_export_state(existing_exp.state, existing_exp.expires_at)
             return {
                 "id": existing_exp.id,
-                "state": existing_exp.state,
+                "state": state,
                 "layout": existing_exp.layout,
                 "segment_ids": existing_exp.segment_ids,
                 "duration_ms": existing_exp.duration_ms,
                 "download_url": f"/api/exports/{existing_exp.id}/download"
-                if existing_exp.state == "completed"
+                if state == "completed"
                 else None,
                 "idempotent_reused": True,
             }
@@ -2009,13 +1624,20 @@ def create_export(
         format=payload.format,
         state="queued",
         idempotency_key=payload.idempotency_key,
-        expires_at=utcnow() + timedelta(days=get_settings().data_retention_days),
+        expires_at=export_expiry(db, current_user.id),
     )
     db.add(exp)
+    db.flush()
+    pending = stage_dispatch(db, "gsl-exports", run_export_job, exp.id, timeout=600)
     db.commit()
     db.refresh(exp)
 
-    _dispatch_export_job(exp.id)
+    try:
+        dispatch_job(run_export_job, exp.id, dispatch_id=pending)
+    except Exception:
+        exp.state = "failed"
+        exp.error_message = "無法派送匯出，請稍後重新提交"
+        db.commit()
     db.refresh(exp)
 
     return {
@@ -2043,7 +1665,7 @@ def list_exports(
         "items": [
             {
                 "id": r.id,
-                "state": r.state,
+                "state": (state := visible_export_state(r.state, r.expires_at)),
                 "layout": r.layout,
                 "format": r.format,
                 "segment_ids": r.segment_ids,
@@ -2051,7 +1673,7 @@ def list_exports(
                 "size_bytes": r.size_bytes,
                 "error_message": r.error_message,
                 "created_at": r.created_at.isoformat(),
-                "download_url": f"/api/exports/{r.id}/download" if r.state == "completed" else None,
+                "download_url": f"/api/exports/{r.id}/download" if state == "completed" else None,
             }
             for r in rows
         ]
@@ -2069,21 +1691,23 @@ def get_export_detail(
         raise APIError(404, "EXPORT_NOT_FOUND", "找不到指定的匯出任務")
     verify_owner(db, current_user, exp.owner_id, "export", exp.id)
 
+    state = visible_export_state(exp.state, exp.expires_at)
+    ttl = min(get_settings().presigned_url_ttl_seconds, int(seconds_until_expiry(exp.expires_at)))
     presigned_url = (
-        get_storage_service().generate_presigned_get_url(exp.storage_key)
-        if (exp.state == "completed" and exp.storage_key)
+        get_storage_service().generate_presigned_get_url(exp.storage_key, expires_in=ttl)
+        if state == "completed" and exp.storage_key and ttl > 0
         else None
     )
     return {
         "id": exp.id,
-        "state": exp.state,
+        "state": state,
         "layout": exp.layout,
         "format": exp.format,
         "segment_ids": exp.segment_ids,
         "duration_ms": exp.duration_ms,
         "size_bytes": exp.size_bytes,
         "error_message": exp.error_message,
-        "download_url": f"/api/exports/{exp.id}/download" if exp.state == "completed" else None,
+        "download_url": f"/api/exports/{exp.id}/download" if state == "completed" else None,
         "presigned_url": presigned_url,
         "expires_at": exp.expires_at.isoformat(),
     }
@@ -2099,6 +1723,7 @@ def download_export_mp4(
     if not exp:
         raise APIError(404, "EXPORT_NOT_FOUND", "找不到指定的匯出任務")
     verify_owner(db, current_user, exp.owner_id, "export", exp.id)
+    require_unexpired(exp.expires_at)
     if exp.state != "completed" or not exp.storage_key:
         raise APIError(400, "EXPORT_NOT_READY", f"匯出任務狀態為 {exp.state}，尚不可下載")
 
@@ -2160,20 +1785,23 @@ def update_user_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if payload.recalculate_session_id:
+        target = db.get(PracticeSession, payload.recalculate_session_id)
+        if not target:
+            raise APIError(404, "SESSION_NOT_FOUND", "找不到指定的練習場次")
+        verify_owner(db, current_user, target.owner_id, "practice_session", target.id)
+
     st = db.scalar(select(UserSetting).where(UserSetting.owner_id == current_user.id))
     if not st:
         st = UserSetting(owner_id=current_user.id)
         db.add(st)
         db.flush()
 
-    st.default_club = payload.default_club
-    st.handedness = payload.handedness
+    for key in ("default_club", "handedness", "data_retention_days", "llm_provider",
+                "llm_base_url", "llm_model", "llm_consent_frames"):
+        if key in payload.model_fields_set:
+            setattr(st, key, getattr(payload, key))
     st.camera_angle = "DTL"
-    st.data_retention_days = payload.data_retention_days
-    st.llm_provider = payload.llm_provider
-    st.llm_base_url = payload.llm_base_url
-    st.llm_model = payload.llm_model
-    st.llm_consent_frames = payload.llm_consent_frames
     if payload.llm_api_key is not None and payload.llm_api_key.strip() != "":
         st.llm_api_key_secret = payload.llm_api_key.strip()
     if payload.score_weights is not None:
@@ -2183,47 +1811,22 @@ def update_user_settings(
                 merged_w[k] = float(v)
         st.score_weights_json = merged_w
 
-    # 若指定重算或是更新了權重，針對使用者既有揮桿重新計算分數（不覆蓋人工註記與時間碼）
+    # 儲存偏好及重算歷史評分為獨立操作。
     recalculated_count = 0
-    if payload.score_weights is not None or payload.recalculate_session_id:
-        segs = db.scalars(
-            select(SwingSegment).where(SwingSegment.owner_id == current_user.id)
-        ).all()
-        for seg in segs:
-            metrics = db.scalars(
-                select(SwingMetric).where(SwingMetric.segment_id == seg.id)
-            ).all()
-            art = db.scalar(select(PoseArtifact).where(PoseArtifact.segment_id == seg.id))
-            m_dicts = [
-                {
-                    "metric_key": m.metric_key,
-                    "value": m.value,
-                    "unit": m.unit,
-                    "confidence": m.confidence,
-                    "source": m.source,
-                    "observability": m.observability,
-                }
-                for m in metrics
-            ]
-            score_res = compute_swing_score(
-                metrics=m_dicts,
-                quality_metadata=art.quality_metadata if art else {},
-                weights=st.score_weights_json,
-                score_version=f"{get_settings().scoring_version}-calibrated",
-            )
-            db.add(
-                SwingScore(
-                    segment_id=seg.id,
-                    score_version=score_res.score_version,
-                    overall_nullable=score_res.overall_nullable,
-                    ig_visual_score=score_res.ig_visual_score,
-                    partial_score=score_res.partial_score,
-                    subscores_json=score_res.subscores,
-                    coverage=score_res.coverage,
-                    confidence=score_res.confidence,
-                    explanation=score_res.explanation,
-                )
-            )
+    if payload.recalculate_all or payload.recalculate_session_id:
+        targets = select(PracticeSession.id).where(PracticeSession.owner_id == current_user.id)
+        if payload.recalculate_session_id:
+            targets = targets.where(PracticeSession.id == payload.recalculate_session_id)
+        session_ids = db.scalars(targets.order_by(PracticeSession.id).with_for_update()).all()
+        query = select(SwingSegment).join(Video).where(Video.session_id.in_(session_ids))
+        samples: dict[str, TempoSample] = {}
+        for seg in db.scalars(query):
+            video = db.get(Video, seg.video_id)
+            if video is None:
+                continue
+            if video.session_id not in samples:
+                samples[video.session_id] = scoring_tempo_sample(db, video, [])
+            rescore_segment(db, seg, st.score_weights_json, samples[video.session_id])
             recalculated_count += 1
 
     db.commit()

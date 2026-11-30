@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import uuid
 from collections.abc import Iterator
 from functools import lru_cache
@@ -74,7 +75,13 @@ class LocalStorageService:
 
     def _resolve(self, storage_key: str) -> Path:
         safe_key = storage_key.strip("/")
-        return self.base_dir / safe_key
+        if not safe_key or "\x00" in safe_key or ".." in Path(safe_key).parts:
+            raise ValueError(f"不合法的儲存物件鍵值: {storage_key}")
+        base_resolved = self.base_dir.resolve()
+        candidate = (base_resolved / safe_key).resolve()
+        if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
+            raise ValueError(f"禁止存取儲存根目錄以外之路徑: {storage_key}")
+        return candidate
 
     def ensure_bucket(self) -> bool:
         self.base_dir.mkdir(parents=True, exist_ok=True)
@@ -131,18 +138,25 @@ class LocalStorageService:
         dest_file.parent.mkdir(parents=True, exist_ok=True)
 
         part_dir = self.uploads_dir / s3_upload_id
+        if not part_dir.exists() and dest_file.is_file():
+            return self.head_object(storage_key)
         sorted_parts = sorted(parts, key=lambda p: int(p["part_number"]))
 
         sha256_hash = hashlib.sha256()
-        with dest_file.open("wb") as out_f:
-            for p in sorted_parts:
-                part_no = int(p["part_number"])
-                p_file = part_dir / f"part_{part_no:05d}.bin"
-                if not p_file.exists():
-                    raise FileNotFoundError(f"找不到分段檔案: {p_file}")
-                chunk = p_file.read_bytes()
-                out_f.write(chunk)
-                sha256_hash.update(chunk)
+        with tempfile.NamedTemporaryFile(dir=dest_file.parent, delete=False) as output:
+            pending = Path(output.name)
+            try:
+                for part in sorted_parts:
+                    part_no = int(part["part_number"])
+                    chunk = (part_dir / f"part_{part_no:05d}.bin").read_bytes()
+                    if hashlib.md5(chunk).hexdigest() != str(part["etag"]).strip('"'):
+                        raise ValueError(f"第 {part_no} 片的 ETag 不符")
+                    output.write(chunk)
+                    sha256_hash.update(chunk)
+                output.close()
+                pending.replace(dest_file)
+            finally:
+                pending.unlink(missing_ok=True)
 
         shutil.rmtree(part_dir, ignore_errors=True)
         return {
@@ -154,6 +168,10 @@ class LocalStorageService:
     def abort_multipart_upload(self, storage_key: str, s3_upload_id: str) -> None:
         part_dir = self.uploads_dir / s3_upload_id
         shutil.rmtree(part_dir, ignore_errors=True)
+
+    def delete_object(self, key: str) -> None:
+        self._resolve(key).unlink(missing_ok=True)
+        self._resolve(f"_tracer_media_cache/{key}").unlink(missing_ok=True)
 
     def head_object(self, storage_key: str) -> dict[str, Any]:
         target = self._resolve(storage_key)
@@ -339,6 +357,13 @@ class S3StorageService:
             )
         except ClientError as exc:
             err_code = exc.response.get("Error", {}).get("Code", "")
+            if err_code == "NoSuchUpload":
+                # 同一上傳的物件鍵唯一。合併成功但 DB 未提交時，允許上層重驗既有物件。
+                try:
+                    return self.head_object(storage_key)
+                except ClientError as missing:
+                    if missing.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+                        raise
             if err_code == "XMinioStorageFull":
                 raise RuntimeError(
                     "S3/MinIO 存儲空間已滿 (XMinioStorageFull)。"
@@ -355,8 +380,12 @@ class S3StorageService:
                 Key=storage_key,
                 UploadId=s3_upload_id,
             )
-        except ClientError:
-            pass
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchUpload":
+                raise
+
+    def delete_object(self, key: str) -> None:
+        self.internal_client.delete_object(Bucket=self.bucket, Key=key)
 
     def head_object(self, storage_key: str) -> dict[str, Any]:
         resp = self.internal_client.head_object(Bucket=self.bucket, Key=storage_key)
@@ -451,6 +480,10 @@ class HybridStorageService:
                 self.s3_service = None
 
     def _get_active_backend(self) -> S3StorageService | LocalStorageService:
+        if self.settings.app_env == "production" and self.settings.storage_provider == "s3":
+            if self.s3_service is None:
+                raise RuntimeError("生產環境的 S3 儲存未就緒")
+            return self.s3_service
         if self.settings.storage_provider == "local" or not self.s3_service:
             return self.local_service
 
@@ -485,6 +518,8 @@ class HybridStorageService:
         try:
             return backend.ensure_bucket()
         except Exception:
+            if self.settings.app_env == "production" and self.settings.storage_provider == "s3":
+                raise
             return self.local_service.ensure_bucket()
 
     def check_health(self) -> bool:
@@ -496,6 +531,8 @@ class HybridStorageService:
         try:
             return backend.create_multipart_upload(storage_key, content_type)
         except Exception as e:
+            if self.settings.app_env == "production" and self.settings.storage_provider == "s3":
+                raise
             logger.warning(f"S3 建立 Multipart 失敗 ({e})，降級切換至 LocalStorage")
             self._s3_available = False
             return self.local_service.create_multipart_upload(storage_key, content_type)
@@ -519,6 +556,11 @@ class HybridStorageService:
     def abort_multipart_upload(self, storage_key: str, s3_upload_id: str) -> None:
         backend = self._get_backend_for_upload(s3_upload_id)
         backend.abort_multipart_upload(storage_key, s3_upload_id)
+
+    def delete_object(self, key: str) -> None:
+        if self.s3_service is not None:
+            self.s3_service.delete_object(key)
+        self.local_service.delete_object(key)
 
     def head_object(self, storage_key: str) -> dict[str, Any]:
         backend = self._get_active_backend()

@@ -1,0 +1,198 @@
+{
+  "date_local": "2026-11-23",
+  "revision": "22c1ec5",
+  "review_model": "gpt-6.2-astra",
+  "method": "Chrome production Next.js → real multipart upload → FastAPI + inline Worker + isolated SQLite/local storage. SELECT counts use the same data through ASGI with Bearer auth. Payload sizes are uncompressed.",
+  "pose_backend_used": "MediaPipe Pose Landmarker Lite via pose-v1",
+  "pose_weights_sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+  "real_session": {
+    "source_sha256": "4993a3b695ad96a261795d52673e46de81ed19c7d079dff86d6fc60a7d34f0c9",
+    "job_status": "completed",
+    "labels": {
+      "valid_swing": 12,
+      "swing_candidate": 2
+    },
+    "eligible": 10,
+    "report_bytes": 332988,
+    "list_bytes": 254480,
+    "reports_provider": "none",
+    "fix": [
+      {
+        "focus_area": "上下桿時間比，先復查第 #1 球",
+        "action_cue": "用自己舒服的節拍練習，分別觀察上桿和下桿耗時，先維持自然換向。",
+        "drill_steps": "同一球桿與固定鏡位先錄 3 球作基準，再做 5 次慢速練習，最後錄 3 球正常揮桿。這一組只觀察此項，另記下實際觸球感受，與基準並排回看。",
+        "target_metric": "比較前後各 3 球的 backswing_downswing_ratio、變動範圍和原片。只有一致出現的差異才列為下次重點。"
+      }
+    ],
+    "summary": {
+      "club": "7I",
+      "handedness": "right",
+      "total_swings": 14,
+      "valid_swings": 12,
+      "practice_swings": 0,
+      "scorable_ratio": 0.833,
+      "average_overall_score": 64.0,
+      "trend_delta": -8.8,
+      "trend_sample_count": 10,
+      "trend_status": "available",
+      "subscore_averages": {
+        "spine_tilt_stability": 91.9,
+        "head_stability": 45.0,
+        "path_repeatability": 70.8,
+        "tempo_consistency": 25.4,
+        "finish_balance": 74.9
+      }
+    },
+    "alignment": {
+      "status": "DEVELOPMENT_ALIGNMENT_ONLY",
+      "independent_accuracy_status": "NOT_VALIDATED",
+      "annotation_dataset_id": "real_2min_developer_assisted_annotation_v1",
+      "match_tolerance_ms": 1500,
+      "annotated_count": 12,
+      "matched_valid_count": 12,
+      "unmatched_valid_count": 0,
+      "unmatched_annotation_count": 0,
+      "top_mae_ms": 87.7,
+      "impact_mae_ms": 23.7,
+      "top_median_abs_error_ms": 75.0,
+      "impact_median_abs_error_ms": 17.0
+    },
+    "empty_diff_count": 4,
+    "candidate_ui": {
+      "sequence_no": 3,
+      "backend_diffs": 0,
+      "backend_overall": null,
+      "backend_top_ms": 27543,
+      "claims": [
+        "揮桿動力鏈：高重複性與軸心穩定",
+        "偏差量：各分項指標均高於 85 分門檻",
+        "此球頂點（27543ms）與擊球瞬間之脊柱角度、頭部穩定度與上下桿節奏均展現出色一致性。",
+        "信心度 92%"
+      ]
+    },
+    "session_ui": {
+      "pga_label": 1,
+      "trend_claim": [
+        "↓ 動作略有疲勞下滑 -8.8 分"
+      ],
+      "obs_link_count": 0
+    },
+    "selects": {
+      "session": 17,
+      "swing_list": 73,
+      "report": 91
+    }
+  },
+  "synthetic_metric_probes": {
+    "head_only_address": {
+      "metric": {
+        "metric_key": "head_displacement_ratio",
+        "value": 0.0,
+        "unit": "torso_ratio",
+        "confidence": 0.9,
+        "source": "pose-v2",
+        "observability": "observed_2d"
+      },
+      "score": 100.0
+    },
+    "constant_ratio_three_swings": [
+      {
+        "ratio": 2.0,
+        "score": 52.8,
+        "drill_count": 1,
+        "focus": "上下桿時間比，先復查第 #2 球"
+      },
+      {
+        "ratio": 3.0,
+        "score": 100.0,
+        "drill_count": 0,
+        "focus": null
+      }
+    ]
+  },
+  "isolated_copy_contract_probes": {
+    "relabel": {
+      "before_label": "valid_swing",
+      "before_score": 67.7,
+      "http": 200,
+      "after_label": "practice_swing",
+      "after_score": 67.7,
+      "after_diff_count": 0
+    },
+    "face_on": {
+      "http": 400,
+      "code": "UNSUPPORTED_CAMERA_ANGLE"
+    },
+    "export_default_labels": [
+      [
+        1,
+        "valid_swing",
+        "auto_accepted"
+      ],
+      [
+        2,
+        "valid_swing",
+        "auto_accepted"
+      ],
+      [
+        3,
+        "swing_candidate",
+        "needs_review"
+      ]
+    ],
+    "rankings_first_3": [
+      2,
+      11,
+      5
+    ],
+    "scores_labels": {
+      "score-v2.2": 14
+    }
+  },
+  "recalculate_one_session": {
+    "requested_segments": 14,
+    "total_owner_segments": 15,
+    "reported_recalculated": 15,
+    "out_of_scope_new_score_rows": 1
+  },
+  "browser_probes": {
+    "viewports_css_px": [
+      [
+        390,
+        844
+      ],
+      [
+        1440,
+        900
+      ]
+    ],
+    "mobile_sticky_nav_height": 133,
+    "mobile_first_card_detail_y": 1410,
+    "mobile_rankings_y": 5240,
+    "mobile_coach_focus_y": 8131,
+    "desktop_coach_focus_y": 3566,
+    "mobile_upload_inputs_selects": 7,
+    "mobile_upload_inputs_without_associated_label": 6,
+    "export_request_sequence_numbers": [
+      1,
+      2,
+      3
+    ],
+    "export_request_intercepted_before_creation": true,
+    "face_on_submit_http": 400,
+    "simulated_report_503": {
+      "coach_section_count": 0,
+      "visible_fixture_error_count": 0,
+      "nonempty_alerts": 0
+    }
+  },
+  "verification": {
+    "pytest_selected_passed": 48,
+    "vitest_passed": 12,
+    "tsc": "PASS",
+    "next_build": "PASS",
+    "independent_accuracy": "NOT_VALIDATED",
+    "real_iphone_safari": "NOT_VALIDATED",
+    "user_learning_outcomes": "NOT_VALIDATED"
+  }
+}

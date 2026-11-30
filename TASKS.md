@@ -1,8 +1,161 @@
 # TASKS.md — Golf Swing Lab 開發任務追蹤清單
 
+## 產品與模型盤查衍生迭代（2026-11-23）
+
+- [x] 以目前版本重走實拍瀏覽器工作流、手機與桌面審查、受控量測反例、改標與重算契約查核；記錄[證據及驗收矩陣](docs/PRODUCT_REVIEW_20261123.md)。
+- [x] P0：移除空證據的前端備援評語、固定職業標竿與疲勞歸因；首頁與趨勢統一版本、資料資格及缺值處理。
+- [x] P0：頭部量測檢查不同時間點與覆蓋；改標空揮同步撤除舊分數；手動切段與確認擊球分開驗收。
+- [x] P1 首要流程（球友已選定）：完成誤報修正後，在手機場次首屏顯示一個有證據的建議。點一次「看這一格」，直接開啟正確影片、球段並停在建議的原片影格。證據不足時顯示原因。
+- [x] P1 節奏基準（球友已選定）：先呈現自己用同一支球桿的有效揮桿，顯示球數、上下桿時間比中位數與變動範圍。以穩定 2:1 及混合球桿的案例驗收；樣本不足時提示補錄。
+- [x] 次要流程已修正。多影片可各自選時間軸與補球目標，精選合輯依當前分類、順序建單。偏好儲存與重算分開，指定單場時其他場次保留原歷程。報告失敗可重試，分析期間保留處理狀態。
+- [x] 手機版導覽、雙球選單及上傳／補球標籤已調整。[本輪驗證](docs/TEST_REPORT.md)。
+- [ ] 報告或個別清單失敗時只重取失敗項目，目前的重試會重讀場次。iPhone VoiceOver、鍵盤完整上傳流程與五位球友重測待驗。
+- [ ] P2：批次讀取摘要與精簡進度輪詢；凍結版本後展開跨球友盲測、實機長片及真人復盤任務測試。
+
+## 教練與球友復盤品質修正（2026-11-20）
+
+- [x] 正式 Pose 與合成色標測試分離；信心度保留實際可見度，原片分析不再受 30 fps 代理限制。
+- [x] 長寬比、缺失軀幹、收桿窗口及事件倒序守衛；放桿候選不再冒稱空揮或取得總分。
+- [x] 離線教練以可靠同版本多球證據選一個重點；撤除反推量測、虛構時點、頭部固定與未經支持的動力鏈診斷。
+- [x] 修正跨影片場次順序、分數趨勢與爭議片段的自動排名；新公式標示 `score-v2.2`。
+- [x] 兩支實拍原片與 11 秒原片 API／Worker／報告／匯出流程驗證；記錄量測誤差、候選及待確認球，保留開發集身分。
+- [!] 凍結模型後使用獨立雙標註測試集、不同球友鏡位、真實 10–30 分鐘原片及 iPhone Safari；新增原片分析的長片效能資料。
+- [!] 真人教練與至少 5 位球友的課表適用性、復盤效率與重測成效；Gate 2／3 仍未具備驗收素材／權重。
+
 > 狀態標記說明：
 > - `[x]` 已完成並通過實測驗證 (`PASS`)
 > - `[!]` 外部條件阻擋 (`EXTERNAL_BLOCKER`) 或需外部獨立盲測真值驗證 (`NOT_VALIDATED`)
+
+## vNext / R5 改版計畫（2026-11-15）
+
+- 已完成 [深度審查與 Roadmap 初稿](docs/VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md)，審查基準為 `d7d7ccc`。
+- [x] **P0 首輪** 媒體、示範庫與 Golden Set 授權，分片驗證、重掃保全、匯出快照及資料庫補派。隔離環境已執行回歸。
+- [x] **P1 首輪** 共用媒體時鐘、跨影片雙球對照、Studio 與場次串接、共用匯出中心，並依模組邊界抽出第一批介面、服務及計算函式。
+- [x] **P2 試行程式** 一至三幀引導、可撤銷候選修訂、原片呈現時間碼及分層評估腳本。合成影格與 API 流程有測試。
+- [x] **P0 續作** PostgreSQL 鎖與有限補派、實際匯出程序中斷復原、帳號配額、到期匯出回收、MinIO Range 與長片續傳。
+- [x] **P1 續作** 代理／原片逐格對照、六個巨型模組的第二批拆分、回應欄位相容性 CI、macOS WebKit 雙球漂移與 Tracer 原片匯出比對。
+- [x] **P2 續作** 盲測輸入校驗、正負片分層、人工／輔助耗時差及 P50／P90 誤差統計。
+- [x] **P0 複驗** 影片分析、一般匯出、Tracer 分析與 Tracer 匯出的實際 Workhorse 中斷與補派。完成後重送保留同一結果。10 組錨點編修與匯出併發通過。量測 10／30 分鐘受控工作量與本機 HTTPS。
+- [x] **P1 複驗** 修復 VFR 暫停時可能顯示前一格。WebKit 90°／270° 共 20 格、原片／代理降級及恢復、Tracer 24 點回歸通過。
+- [ ] **較大驗收矩陣** 其他中斷點與重複樣本的負載分布、完整瀏覽器與裝置組合、公開 HTTPS 的代理與 APM 日誌。
+- [!] **iPhone Safari 與輔助追蹤** iPhone 實際斷線續傳與五人操作驗收、高速原片組、獨立雙標註與人工／輔助耗時比較。
+- [!] **Gate 2／3** 自動追蹤維持 `BLOCKED / NOT_VALIDATED`。分別待合適權重或替代方案，以及可驗證的高速原片和雙人標註。
+
+## Round 30: 全專案深度重審、靜態檢查與安全修復、暨 ChatGPT Sol 6.1 交接規範 (2026-11-15)
+- [x] **安全強化（Storage 穿越與 IDOR）**：修補 `LocalStorageService._resolve` symlink/路徑穿越防護與 `/api/storage/file` 跨物件 `verify_owner` 權限隔離，並補齊 `tests/test_storage_security_guards.py`
+- [x] **Worker 與契約修復**：修復 `apps/worker/tracer_tasks.py`（`PracticeSession` 查詢、`_ModelSpec`、`ctx.timeline` 防護、`project=project` 傳遞）及前後端 `original_video_stream_url` nullable 契約對齊
+- [x] **前端錯誤處理與下載驗證**：修復 `/exports` 輪詢與驗證下載、`/sessions/[id]` 匯出狀態讀取與錯誤提示、`/settings` 儲存錯誤橫幅及 `tracer_studio.test.ts` 型別補齊
+- [x] **靜態型別與 Lint 清零**：修正後端 46 個 `mypy` 錯誤與 27 個 `ruff` 警告，全倉 `mypy`、`ruff`、前端 `lint`、`vitest` 與 `next build` 全數通過
+- [x] **ChatGPT Sol 6.1 交接說明書與 Prompt**：產出 [docs/SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md](file:///Users/mathew/Desktop/Golf_Swing_Lab/docs/SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md)
+- [!] **Live Postgres 整合測試與真實 Golden Set 盲測**：環境未啟動 Docker Postgres (`localhost:25432`) 故 25 個 live DB 整合測試未於本輪重跑通過；Gate 2/Gate 3 仍待真實 10–30 分鐘 iPhone DTL 盲測驗證 (`BLOCKED / NOT_VALIDATED`)
+
+## Round 29: Golf Swing Lab R4 — PR #4 第三輪獨立審查暨 Beta 發行前最後驗收 (2026-11-02)
+- [x] **P0-A：獨立測試版 Mac App Bundle 實機運行驗收** (`PASS`)
+  - 新增 `scripts/verify_r4_mac_bundle.py`，以 Mach-O 二進位檔實機啟動 `/tmp/Golf Swing Lab R4 Test.app/Contents/MacOS/GolfSwingLab` (PID 74137)。
+  - 記錄系統特徵：Bundle ID `com.golfswinglab.desktop.r4test`、版本 `1.4.0-r4test`，架構屬性誠實記錄為 `repo-dependent developer Mac app`。
+  - 實機驗證 Studio 路由 HTTP 200、手動設定拋物線 70 點位、MP4 匯出成功、退出後 Sidecar 子程序清理無孤兒進程。
+  - 驗證正式版 `/Applications/Golf Swing Lab.app` v1.0.0 測試前後 SHA256 100% 恆等（Untouched）。
+- [x] **P0-B：驗收工具徹底移除暴力殺 Port 邏輯** (`PASS`)
+  - `scripts/verify_r4_webkit.py` 徹底拔除 `lsof -ti :28000 | xargs kill -9`。
+  - 新增 `is_port_in_use(port)` loopback 探測，被佔用時安全退出 `BLOCKED_PORT_IN_USE`。
+  - 僅對本次由 `Popen` 啟動之 PID 進行生命週期管理與安全清理。
+  - 撰寫負面測試 `tests/test_no_port_kill_guards.py`，2 項測試全數通過 (2.45s)。
+- [x] **P0-C：Step 1 & Step 2 真實狀態變更校驗** (`PASS`)
+  - Step 1: 驗證 `videoSrc` 包含 `source=original`、HTTP 響應頭 `x-gsl-media-source: original`、影片寬高 1080x1920、`Source: ORIGINAL` 徽章存在、`requestVideoFrameCallback` 計數 > 0 且 PTS 序列嚴格單調遞增。
+  - Step 2: 驗證 Launch/Apex/Landing 坐標落庫、切換 track 至 ball 後新增手動點（`rev_add > rev_landing` 且帶 `manual` 屬性）、拖曳坐標變更（$\Delta > 0$ 且 `rev_move > rev_add`）、Undo 回退、Redo 恢復、Reload 持久化（Rev 193、70 點位）。
+  - `scripts/verify_r4_webkit.py` 24/24 Checkpoints 100% 通過（最大中心線偏移 `1.312 px <= 2.0 px`，平均 `0.401 px`，影格時間差 `0.0 幀`）。
+- [x] **P1-A：破壞模式（Sabotage）返回碼語意分離** (`PASS`)
+  - CLI sabotage 觸發 fail-closed 退出碼為 1，正常通過退出碼為 0。
+  - `tests/test_parity_sabotage_and_guards.py` 新增 CLI 返回碼語意分離測試，6 項測試全數通過 (1.04s)。
+- [x] **P1-B：聲畫同步嚴格區分「保留音訊」與「原片無音訊」** (`PASS`)
+  - `scripts/evaluate_r4_real_media.py` 在 `audio_mode == "preserve"` 且無音訊時標記 `FAIL_AUDIO_STREAM_MISSING`；原片無音訊或靜音時標記 `NOT_APPLICABLE`；知覺同步標記 `NOT_VALIDATED_PERCEPTUAL_SYNC`。
+  - 24 組 Export Profiles 矩陣與 1/2/3/5/10 批次合輯全數驗證通過，容器對齊漂移 0.0ms。
+- [x] **P1-C：全量回歸與沙盒安全驗收** (`PASS`)
+  - 後端全套 pytest：**167 passed, 1 skipped (0 failed)** in 225.94s。
+  - 前端 Vitest：**8 passed (8)** in 427ms。
+  - Next.js 正式建置：**10 / 10 靜態/動態路由編譯無誤 (0 錯誤)**。
+  - 素材庫評估：`scripts/evaluate_r4_real_media.py` 25 桿切片、24 組匯出矩陣、5 組合輯全數通過（exit code 0）。
+  - 資料庫完整性：620 場次、797 切片、4,480 事件、18 示範庫 100% 完好無損。
+- [x] **終局判定核定**：`MANUAL_STUDIO_BETA_READY`（Gate 2/3 誠實維持 `BLOCKED / NOT_VALIDATED`，嚴格禁止宣告 `R4_FULL_PASS`）
+
+## Round 28: Golf Swing Lab R4 — PR #4 第二輪獨立審查暨嚴格修復驗收 (2026-11-02)
+
+- [x] **P0-A：驗收腳本 Fail-Closed 保護與非零退出碼守衛** (`PASS`)
+  - `scripts/verify_r4_webkit.py` 對全部 checkpoint 數量、個別 passed、最少有效匹配點、藝術虛線、色彩、DOM 操作、資料保存與音訊流硬性 assert。
+  - 明確輸出 `step1_status`, `step2_status`, `step3_status`, `step4_status` 為 `"PASS" | "FAIL"`，任一失敗立即退出非零代碼並輸出 FAIL JSON。
+  - 新增 CLI `--sabotage [none|5px|color|no_track|no_audio]` 模式，故意注入 5px 偏移時實證被 100% 攔截並 exit 非零。
+- [x] **P0-B：Pixel Parity 比對演算法校正與 Sabotage 負面測試** (`PASS`)
+  - `packages/analysis/tracer/compositor.py` 修正前景色彩取樣，以 `c_mask` 直接提取 `exported_mp4_bgr` 真實像素，徹底杜絕差分圖受草地背景干擾。
+  - 修正藝術虛線交替驗證，僅在當前時間點達到藝術段（`len(expected_art_pts) >= 2`）時執行交替檢查；檢查點 PTS 精準對齊 30/60fps 最小公倍數（0.1s 整數影格），`frame_delta` 歸零。
+  - 24/24 Checkpoints 100% 通過（最大中心線偏移 `1.9989 px <= 2.0 px`，平均 `0.467 px`，影格差 `0.0 幀`）。
+  - 新增 `tests/test_parity_sabotage_and_guards.py` 5/5 PASSED，涵蓋 5px 偏移、錯相位顏色、移除軌跡、實線假冒虛線、音訊 mux 失敗攔截。
+- [x] **P0-C：WebKit 原生 UI 端到端真實互動 (DOM 按鈕與 Canvas MouseEvent)** (`PASS`)
+  - `scripts/verify_r4_webkit.py` 實作 Native WKWebView DOM 點擊與 `<canvas>` MouseEvent（`mousedown`, `mousemove`, `mouseup`）。
+  - 完整涵蓋「標定起飛球位」、「標定最高點」、「標定落點」、「新增當前幀點」、「拖曳手動點」、「復原 (Undo)」、「重做 (Redo)」、「立即匯出」與「全頁面 F5 重新載入驗證持久化」。
+- [x] **P1-A：音訊 Preserve 失敗嚴格 Fail-Closed，拒絕靜默退回無聲影片** (`PASS`)
+  - `packages/analysis/tracer/studio_exporter.py` 單段與批次合輯於原片明確有音訊且 `audio_mode == "preserve"` 時，若 FFmpeg mux 失敗或輸出無有效音軌，立即拋出 `RuntimeError`，徹底杜絕靜默退回無聲影片；無音訊時明確標記 `source_has_audio=False`。
+- [x] **P1-B：A/V Drift 探針口徑更名與聲畫知覺同步誠實標記** (`PASS (Container) / NOT_VALIDATED (Perceptual)`)
+  - `scripts/evaluate_r4_real_media.py` 探針函式更名為 `_probe_stream_interval_alignment_ms`，明確區分容器對齊與真實知覺聲畫同步，標記為 `NOT_VALIDATED_PERCEPTUAL_SYNC`。
+- [x] **P1-C：Studio 原片串流嚴格 Original-Only，拒絕靜默 fallback** (`PASS`)
+  - `apps/api/main.py` 與 `apps/api/routers/tracer_studio.py` 中 `source=original` 原片缺失時拋出 404，不自動 fallback 至 proxy，並注入 `X-GSL-Media-Source: original | proxy` header。
+- [x] **P1-D：全量 R1–R4 regression 執行證據** (`PASS`)
+  - 全套 pytest：163 passed, 2 skipped, 0 failed in 226s。
+  - 前端 Vitest：8 passed (8)。
+  - Next.js 正式建置：10/10 靜態/動態路由編譯無誤 (0 錯誤)。
+- [x] **P1-E：實拍素材母體統計嚴格拆解與誠實阻擋狀態維持** (`Gate 2 & Gate 3: BLOCKED / NOT_VALIDATED`)
+  - `docs/r4/REAL_MEDIA_GROUND_TRUTH_RESULTS.md` 嚴格拆解 6 支獨立原片（3 支 iPhone 實拍原片 + 3 支示範影片）、25 桿切片、4 場次、P50 為模型估計不確定度，Gate 2 (Swing) 與 Gate 3 (Shot) 誠實維持 `BLOCKED` / `NOT_VALIDATED`。
+- [x] **P1-F：串流記憶體滑動視窗隊列保護** (`PASS`)
+  - `packages/analysis/tracer/studio_exporter.py` 實作滑動視窗隊列 (deque) 機制，常駐影格數 $\le 3$ 張，支援長影片無 RAM 峰值風險匯出。
+
+## Round 27: Golf Swing Lab R4 — PR #4 獨立審查與全面修復驗收 (2026-11-02)
+- [x] **P1-5：回滾正式 Mac App 至 v1.0.0 並建立 `/tmp/Golf Swing Lab R4 Test.app` 獨立沙盒測試 Bundle** (`PASS`)
+  - 正式 `/Applications/Golf Swing Lab.app` 維持 `v1.0.0` 零修改。
+  - `scripts/build_mac_app.sh` 預設建置 `/tmp/Golf Swing Lab R4 Test.app` (`com.golfswinglab.desktop.r4test`, `v1.4.0-r4test`)。
+- [x] **P0-1：清除假時間碼硬編碼（0.48/0.68），嚴格依據真實事件錨點實作** (`PASS`)
+  - `packages/analysis/tracer/segment_context.py` 清除固定比率估算，改由 `top_source` / `impact_source` 嚴格追溯。
+- [x] **P0-3：缺 Impact 錨點時嚴格 Fail-Closed，拒絕外推或生成假球路** (`PASS`)
+  - `packages/analysis/tracer/shot_tracker.py` 與 `swing_tracker.py` 遇缺 Impact 即刻終止並回報 `missing_impact_anchor`。
+- [x] **P0-4：0 點球路切片支援 Studio 三點手動標定 (`MANUAL_ANCHORED`) 與初期物理拋物線生成** (`PASS`)
+  - `packages/analysis/tracer/edit_merge.py` 支援自 0 點切片透過 `launch_xy_norm`、`apex_xy_norm`、`landing_xy_norm` 產生初始手動拋物線。
+- [x] **P1-2：Studio 逐格編輯器手動點位新增/拖曳即時預覽/Undo/Redo/F5 重載持久化** (`PASS`)
+  - `apps/web/src/components/tracer/TracerCanvasEditor.tsx` 與 `TracerInspectorPanel.tsx` 實作拖曳預覽、點位清單與修訂版回溯。
+- [x] **P1-3：Studio 擊球時間覆寫安全存入 `TracerAnchorRevision`，保持 R3 `SwingEvent` 零污染** (`PASS`)
+  - `apps/worker/tracer_tasks.py` 與 `apps/api/routers/tracer_studio.py` 嚴格隔離 Studio 覆寫與底層既有事件。
+- [x] **P1-1：Studio 畫布鎖定無損原片串流，顯示 `Source: ORIGINAL` 徽章，拒絕 720p Proxy** (`PASS`)
+  - 前端正確載入 `/api/videos/{id}/stream?source=original`，解析度為 1080x1920，顯示綠色標章。
+- [x] **P0-5：`requestVideoFrameCallback` + `requestAnimationFrame` 60fps 幀同步迴圈與遙測探針** (`PASS`)
+  - 實作高頻幀回調與 `window.__GSL_FRAME_SYNC_STATS__`，達成 60Hz 零延遲畫布刷新。
+- [x] **P0-2：實作真實像素級 Parity 檢驗（WebKit Canvas PNG vs FFmpeg MP4 差分質心比對）** (`PASS`)
+  - `packages/analysis/tracer/compositor.py` 實作 `verify_actual_visual_pixel_parity()`，24 個指定 PTS Checkpoints 最大中心線偏移量 $\le 2.0\text{ px}$，影格差 $\le 0.5\text{ 幀}$。
+- [x] **P1-4：25 支真實切片全面評估矩陣、拒絕標籤深入分析、24 種單切片匯出矩陣與 1/2/3/5/10 連續合輯 A/V 零漂移** (`PASS`)
+  - 產出 `/tmp/r4_eval_report.json`；單切片與連續合輯 A/V 漂移全數為 `0.0 ms` ($\le 100\text{ ms}$)。
+- [x] **P1-6：R3 既有資產零回歸（584 場次、740 切片、4,236 事件、18 示範庫完整無損）** (`PASS`)
+  - 歷史資料庫 100% 留存，R3 非特效單球與合輯匯出管線正常，Worker 缺檔防護健全。
+- [x] **產出 5 份獨立審查報告** (`PASS`)
+  - `docs/r4/POST_REVIEW_FIX_LOG.md`
+  - `docs/r4/REAL_MEDIA_GROUND_TRUTH_RESULTS.md`
+  - `docs/r4/ACTUAL_VISUAL_PARITY_REPORT.md`
+  - `docs/r4/END_TO_END_WEBKIT_REPORT.md`
+  - `docs/r4/REVISED_GATE_MATRIX.md`
+
+## Round 26: Golf Swing Lab R4 — Golf Tracer Studio 工程整合 (2026-10-31)
+- [x] **Phase 0：現有程式碼、資料庫、儲存與模型權重基準盤點 (`PASS`)**
+  - 完成 PostgreSQL 變更前完整備份 (`~/.golfswinglab/backups/pre_r4_baseline_20261031.dump`)。
+  - 產出 `docs/r4/BASELINE_AUDIT.md` 與 `docs/r4/DEPENDENCY_LICENSES.md`。
+- [x] **Phase 1：時間/座標契約、Copy-on-Write 資料模型、API 與逐幀編輯器 (`Gate 1: PASS`)**
+  - 建立 `source_pts_us` 單一時間權威與 `Normalized Upright Display Space` 單一空間權威。
+  - 完成 Alembic `0003_tracer_studio.py` 8 張 `tracer_*` 表與 `/api/tracer/*` REST 端點（含 401/403 IDOR/503 Feature Flag 驗證）。
+  - 完成 `/tracer-studio/[projectId]` 逐幀微調編輯器，確保 Studio 錨點編輯 100% 不覆寫 R3 `SwingEvent` / `SwingScore`。
+- [!] **Phase 2：Swing Tracer 桿頭與桿身追蹤 (`Gate 2: BLOCKED_SWING_AUTO` / Engine & Fallback `PASS`)**
+  - 完成 `ClubheadDetector`、`shaft_geometry.py`（Canny+CLAHE+HoughLinesP 桿身幾何端點估算）與 `SwingTracerEngine`，0 點使用手腕座標冒充桿頭。
+  - 因 HuggingFace `nishsm/golf-club-detection-swingtrace` 為 `gated: auto` (`HTTP 401 GatedRepo`) 且屬 `AGPL-3.0`，本機缺 `swingtrace-yolo11m.pt` 權重時如實標記 `BLOCKED_SWING_AUTO` / `NEEDS_REVIEW`。
+- [!] **Phase 3：Shot Tracer 高解析原片飛球追蹤 (`Gate 3: NOT_VALIDATED` / Engine & Rejection Gates `PASS`)**
+  - 完成 `BoundedFrameReader`（含長片 HEVC FFmpeg seek 備援與 Proxy/低解析阻擋）、雙向左右飛球 ROI、`ShotTracerEngine`（`golf_ball_yolov8n.pt` + 光流 + PTS `dt` 卡爾曼濾波 + 靜止球/背景固定亮點排除 + 空揮零假球道保證）。
+  - 因本機缺 `>=120fps` 實拍 (`0/3`)、左打者實拍 (`0/4`) 與雙人標註 Ground Truth，實拍自動覆蓋率指標如實標記 `NOT_VALIDATED`。
+- [x] **Phase 4–5：Flight FX、匯出矩陣、多球合輯、macOS 安全打包與全量驗收 (`Gates 4, 5, 6: PASS`)**
+  - 完成 `RenderRecipeV1` 6 種特效風格、6 組單球匯出矩陣 (`original`/`16:9`/`9:16` × `30`/`60fps` × `preserve`/`mute`) 與 2 球合輯匯出，通過 `ffprobe` 與 Parity 檢驗（`<= 0.67px`, `<= 0.50 frame`）。
+  - 升級 `scripts/build_mac_app.sh` 至 v1.4.0（Bundle ID 檢查、自動備份、`--rollback`、Ad-hoc 簽章）；完成原生 `WKWebView` 載入與截圖驗證 (`docs/r4/webkit_tracer_studio.png`)。
+  - 全量測試：`.venv/bin/pytest -q` **157 passed**、前端 Vitest **7 passed**、Next.js 建置 **0 errors**。
 
 ## Round 25: Golf Swing Lab R3 — 最後驗收證據收尾 (2026-10-31) — 全面完成
 - [x] **P0：修正交付報告中的完整 Git SHA 與 GitHub 實際版本不一致**：

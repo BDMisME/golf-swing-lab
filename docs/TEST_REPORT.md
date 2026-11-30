@@ -1,5 +1,118 @@
 # TEST_REPORT.md — 自動化測試與實測證據報告
 
+## 手機直達建議影格與個人節奏（2026-11-26）
+
+以 `103c66c` 為實作基準。隔離 SQLite 與本機儲存副本重新掃描 139.053 秒 HEVC 開發片，以正式建置的 Next.js 和 Chrome 驗證。使用 MediaPipe Pose Landmarker Lite、離線教練與 `score-v2.3`。[量測資料](reports/iteration_20261126.json) · [390 × 844 手機首屏](reports/iteration_20261126_mobile.png)
+
+| 驗證 | 觀察結果 |
+| --- | --- |
+| 從首屏回看原片 / PASS | 實拍 14 段中有 12 個完整揮桿及 2 個候選。首屏按鈕頂端 y=408、高 44 px。點一次開啟第 5 球 00:51.898，播放器暫停。Chrome 的 `requestVideoFrameCallback.mediaTime` 換算為 51,898,333 µs，與原片觀測 PTS 相同。320、360、390、1440 px 寬度下按鈕皆在首屏，頁面均無水平溢出。 |
+| 同秒數、多影片 / PASS | 受控場次含橫向 24 fps 與直向 30 fps 影片，兩支各有一個 2,210 ms 事件。點建議後解碼尺寸為第二支的 180 × 320，呈現時間 2,200,000 µs 與最近原片影格相符。選第二支手動補段，API 回 201，片段存入該影片，擊球狀態未知。 |
+| 個人節奏 / PASS | 實拍七鐵共 10 球可靠時間比，中位數 1.50:1，範圍 0.82:1 至 2.26:1。相同比例三球的 2:1 及 3:1 受控案例皆得節奏 100，無節奏矯正課表。資料庫測試涵蓋不同球友、不同球桿、未來場次、低信心及已排除片段。第三支短片加入同場後，較早兩球的節奏分項同步回填。 |
+| 誤報與改標 / PASS | 實拍待確認片段只顯示證據不足。另將第 5 球由 70.8 分改標空揮，API 與詳情移除分數／差異，該球從排名與首屏重點撤下，節奏樣本從 10 降為 9。僅準備幀可見鼻點、缺端點及中間有長缺口的案例均得到空值。 |
+| 精選、重算與失敗復原 / PASS | 由場次畫面依姿勢排名送出第 11、2、5 球，實際下載 H.264 合輯，ffprobe 片長 9.933333 秒。指定單場重算時，控制場次的評分筆數維持 1。報告模擬 503 時有重試按鈕，恢復回應後可再次點選建議。 |
+| 回歸 / PASS | 指定 Python／SQLite／CV 案例 128 通過，33 跳過。初跑因測試管理員及 Golden Set 路由開關與測試設定不同，有 2 項失敗。恢復測試設定後整組重跑通過。另起 PostgreSQL 16 與 Redis 7，從空庫升級至 `0009_proxy_frame_map`，28 項整合測試通過。前端 13 項通過，TypeScript、CI 範圍 Ruff、mypy 及 Next.js 正式建置通過。 |
+
+跨球友獨立盲測、真實 10–30 分鐘 iPhone Safari 流程、VoiceOver 及球友練習成效維持 `NOT_VALIDATED`。
+
+## 產品、模型與復盤盤查（2026-11-23）
+
+基準 `22c1ec5`。本輪判定涵蓋既有版本與受控反例；下列產品缺陷待實作修正。[實際數值](reports/product_audit_20261123.json) · [優先順序與驗收條件](PRODUCT_REVIEW_20261123.md)
+
+| 驗證 | 方法及結果 |
+| --- | --- |
+| 正常入口 / PASS | 一般球友登入正式建置的 Next.js，在 Chrome 表單上傳 `2分鐘.mov`，送往本機 FastAPI、SQLite、Local Storage 與 inline Worker。MediaPipe Lite、`LLM_PROVIDER=none`。完成 14 段中的 12 個完整揮桿，教練採 10 球；12 個開發標註配對，Top MAE 87.7 ms，推估擊球 MAE 23.7 ms。 |
+| 前端與動作證據一致性 / FAIL | 實拍第 3 段為待確認候選，API 總分 null、差異 0 筆，DOM 顯示分項高於 85 與 92% 信心。場次固定 PGA 85 分，並把 −8.8 分描述為疲勞。報告區內可操作的證據連結或按鈕共 0 個。[單球卡截圖](reports/audit_20261123_candidate_card.png) |
+| 模型與規則反例 / FAIL | 受控影格只留 Address 幀的鼻點，量測仍回位移 0、信心 0.90、頭部分數 100。兩組各三球節奏固定，2:1 得 52.8 並給課表，3:1 得 100 且無課表。 |
+| 資料流程 / FAIL | 資料庫副本以 PATCH 改標空揮仍回 67.7；指定只重算含 14 段的場次，另一場也多出一筆分數。瀏覽器點精選匯出時攔截請求，本場選到第 1、2、3 段，含待確認候選；本輪未執行該匯出。 |
+| 響應式版面、異常狀態 / FAIL | Chrome 390 × 844 與 1440 × 900 查核。手機導覽高 133 px，完成頁超出右緣約 47 px，下一組建議頂端 y=8131。可選 Face-On 但提交 400。模擬報告 503 後報告區消失且無錯誤提示。Impeccable 靜態掃描 1 則色彩警示，檢視其套用的 file selector 後列為誤報。[導覽截圖](reports/audit_20261123_mobile_nav.png) |
+| 查詢與流量 / 基線 | 同一帳號及 14 段資料，SQLAlchemy before_cursor_execute 計 SELECT，透過 ASGI 依序各送一次場次詳情／逐球清單／報告，為 17／73／91。後兩個 HTTP 回應 body 未壓縮為 254,480／332,988 bytes。 |
+| 指定回歸 / PASS | Python 先初始化隔離 SQLite schema，再執行 `pytest -q tests/test_coach_evidence_quality.py tests/test_r3_verifiable_scoring.py tests/test_quantitative_posture_comparison.py`，48 passed。首次直接用預設 PostgreSQL 未連線，空 SQLite 未建表的兩個 API 案例也無法啟動；完成建表後全數重跑。前端 `npm test` 12 passed、`npm run lint` 型別檢查通過，等同專案目錄結構的隔離副本 `next build` 通過後啟動實測。 |
+
+本輪未執行全套 Docker／PostgreSQL／Redis 回歸；開發片結果不可外推獨立準確度。iPhone Safari、VoiceOver、10–30 分鐘實拍及真人教學成效仍為 `NOT_VALIDATED`。
+
+### 依球友選擇新增的驗收案例（待實作）
+
+| 案例 | 預期觀察 |
+| --- | --- |
+| 手機首屏點開建議影格 | 390 × 844 視窗開啟已完成的場次，首屏可直接點「看這一格」。用兩部在相同秒數各有一球的影片，核對播放器載入建議所指的影片、球段及事件影格。待確認且缺少證據時，首屏應說明原因。 |
+| 同一球友、同一支球桿的節奏 | 七鐵三球時間比皆為 2:1，顯示 3 球、中位數 2:1、組內變動為零。加入不同節奏的一號木後，七鐵基準維持原值。單憑與 3:1 的距離不觸發矯正建議。 |
+
+## 教練用途與偵測證據修正（2026-11-20）
+
+基準 `5bd01a1`，migration head `0009_proxy_frame_map`。全程核心驗證為 `LLM_PROVIDER=none`；LLM Adapter 僅測 Mock 契約。未宣稱本輪執行真人教練成效研究。詳見 [教練評測報告](COACH_AND_DETECTION_REVIEW.md)。
+
+| 層級 | 本輪實際執行 | 結果與限制 |
+| --- | --- | --- |
+| 單元／SQLite／CV | `test_coach_evidence_quality.py`、`test_vnext*.py`、Storage、離線 LLM、評分、DTL、教練、Tracer、姿勢比較、R5–R7 合成影格及自動校正指定回歸 | **122 passed、33 skipped**，27.19 秒。跳過者受個別容器／外部旗標限制，不計為通過。新增 11 項模型／教學證據回歸，正式模式禁止使用色標捷徑。 |
+| Docker 基礎服務整合 | 隔離 PostgreSQL 16（35432）／Redis 7（36379）、暫存 Local Storage、主機 ASGI 與 Worker；Migration 空庫升 head | **31 passed**，39.10 秒。涵蓋 Auth、上傳續傳、重掃人工保留、離線報告、單／雙球匯出、Tracer 授權與狀態、Golden Set 與 PostgreSQL 補派。不是六服務容器 E2E。 |
+| 前端 | TypeScript、Vitest、Next.js production build | **12／12 測試通過**，型別與建置通過。頁面僅調整教學措辭；此輪未做瀏覽器互動驗收。 |
+| 靜態與契約 | Ruff（F／B／E7／E9，忽略 B008）、mypy、重新產生 OpenAPI／TypeScript 並比對 | 指定 Ruff 通過；mypy **92 檔無錯誤**；兩份生成契約無差異。 |
+| 實拍直接模型評測 | `scripts/evaluate_coach_evidence.py` 對 11 秒及 139 秒 HEVC 原片執行模型、量測、分數與規則報告 | 1 球及 12 球完整揮桿；後者另 2 個待確認候選。Top MAE **87.7 ms**、推估擊球 MAE **23.7 ms** 僅為現有開發標註對齊。原始輸出見 [數據](reports/coach_review_20261120.json)。獨立準確度 `NOT_VALIDATED`。 |
+| 實拍 API 工作流 | 11 秒原片分 5 片上傳、驗證 SHA256、主機 Worker 分析、離線報告、原比例與 9:16 一般 MP4 下載及 ffprobe | 1 球、報告未強開場次課表；兩份 H.264、720×1280、5.066 秒、HTTP 200，各 1,025,538 bytes；輸出無音軌，未宣稱音訊保留。見 [API 證據](reports/coach_review_api_20261120.json)。執行於隔離 DB／儲存，不改個人既有資料。 |
+| 真實裝置、獨立效度與追蹤 | 未執行新的 iPhone Safari、真實長片盲測、真人教學成效或 120／240 fps 桿頭／真球雙人標註 | `NOT_VALIDATED`；Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。原片分析增加解碼負載，先前代理片長片基線不可沿用。 |
+
+測試過程發現舊 E2E 強制要求每份報告都有課表，不符合缺證據應棄答的新規則；已改驗證離線報告與不開錯課表，並由新增單元案例驗證重複可靠證據才產生一個重點。該 E2E 直接呼叫 Worker，因此只在該案例關閉 inline Worker，避免同一工作同時由背景執行而讀到 `processing`；其他需要 inline 的 Tracer 測試維持原設定。最終整合完整通過。
+
+實拍開發標註未修改。信心度、量測公式與窗口變動使歷史分數不可直接比較，因此新計算標記 `score-v2.2`，不將分數提高當作技術或球技改善的證據。
+
+## vNext / R5 剩餘驗收複驗（2026-11-16）
+
+基準 `bba0fa3`，資料庫 head 為 `0009_proxy_frame_map`。使用 Mac15,7、macOS 26.5.1、FFmpeg 9.0.2、隔離 PostgreSQL 16／Redis 7／MinIO，及 `LLM_PROVIDER=none`。證據見 [驗收數據](reports/vnext_r5_acceptance.json)。
+
+| 關卡 | 實際結果 | 狀態 |
+| --- | --- | --- |
+| 4 類 RQ 中斷 | 實際終止 Workhorse 共 6 次，涵蓋影片代理轉碼、影片粗掃、Tracer 桿頭階段 35%、Tracer 飛球階段 70%、Tracer 匯出及一般匯出。各補派 1 次，完成後重送未新增工作結果。代理與 PTS 對照檔可讀。兩種匯出 MP4 可解碼，Tracer sidecar 可解析。Tracer 分析各保留 1 筆桿頭與球軌跡修訂，狀態仍為 `MODEL_UNAVAILABLE`／`UNAVAILABLE`。 | `PASS` |
+| 匯出與編修併發 | 10 組錨點編修和匯出建單同時送出。全部建單後由 2 個 Worker 實際渲染。10／10 可下載 MP4，10／10 sidecar 錨點吻合各自建單時的修訂。使用合成畫面。 | `PASS` |
+| 本機 HTTPS | 生產 Compose 與使用臨時憑證的本機代理協商 TLS 1.3。驗證 Secure／HttpOnly Cookie、HTTP 省略 Cookie、非同源寫入拒絕、登出後舊 Cookie 失效，以及原片與代理各 1 次 HTTP 206。33 筆本機代理日誌中查詢標記、Cookie、Bearer 和密碼原文各出現 0 次。 | `PASS` |
+| WebKit 90°／270° VFR | 每種旋轉各 10 次逐幀定位，將瀏覽器解碼像素和 FFmpeg 逐格比較。修正微秒四捨五入後共 20／20 命中指定影格，各有 118 組代理／原片對照。實際令原片讀取失敗，確認切換成可播放的唯讀代理。原片恢復並重新開啟後可再編修。 | `PASS` |
+| Tracer 像素回歸 | 11 秒實拍 HEVC 原生 WebKit 重跑 24／24 通過，最大中心線偏差 1.3448 px，並通過編修、回滾與含音訊下載。 | `PASS` |
+| 真實裝置、公開部署、盲測 | 本機未發現可用 iPhone。公開 HTTPS／APM 未取得已配置的驗收環境。現有 11 秒與 139 秒原片均約 60 fps，未取得 120／240 fps 原片或獨立雙標註。Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。 | `NOT_VALIDATED` |
+
+單 Worker 基線用 360×640、15 fps 的 H.264 測試片。前 11 秒取自實拍，其後延長最後一格以固定低動作負載。計時從啟動 Worker 至資料庫出現代理或工作完成，包含派工。RSS 為程序樹加總的取樣峰值，暫存為樣本內邏輯檔案大小。每個長度為一次跑測，完整績效分布與實拍長片仍待驗收。
+
+| 長度 | 代理建成 | 工作完成 | Worker 程序樹 RSS 峰值 | 暫存峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 10 分鐘 | 3.908 秒 | 64.577 秒 | 763.0 MiB | 38.6 MiB |
+| 30 分鐘 | 9.823 秒 | 184.719 秒 | 735.4 MiB | 111.2 MiB |
+
+重跑工具為 `scripts.verify_vnext_recovery_matrix`、`scripts.verify_vnext_webkit_media` 和 `scripts.verify_vnext_local_https`。併發以隔離 PostgreSQL／Redis／MinIO 執行 `GSL_EXPORT_RACE_E2E=1 INLINE_WORKER_FALLBACK=false pytest -q tests/test_vnext_export_race.py`，也已加入 CI 容器步驟。前端回歸含 12 項 Vitest、型別檢查及正式建置。單元與 SQLite 指定回歸 60 項通過，33 項容器限定案例跳過。Docker 服務組 158 項通過，10 次併發另於獨立 Worker 案例通過。兩個本機金鑰檔測試已隔離 CI 環境金鑰。
+
+## vNext / R5 P0–P2 續作（2026-11-16）
+
+本輪以 `02e3bab` 為基準，migration head 為 `0009_proxy_frame_map`。測試全程設定 `LLM_PROVIDER=none` 並關閉外部 LLM。原生瀏覽器為 macOS 26.5.1 WKWebView，主機 FFmpeg 為 9.0.2。
+
+| 層級 | 實際證據 | 狀態 |
+| --- | --- | --- |
+| 單元與 SQLite | CI 對應命令 67 項通過，32 項需要容器的案例在此層跳過。涵蓋跨租戶權限、配額保留、下載過期、原片與代理 PTS 對照、合約欄位、光流降級及盲測 provenance。修正記憶體 SQLite 在 API 跨執行緒使用不同資料庫的問題。 | `PASS` |
+| 前端與合約 | TypeScript、11 項 Vitest、Next.js 正式建置、新舊 API 成功回應與具名欄位相容性通過。Python 指定 Ruff 檢查及 mypy 92 檔通過。更新鎖定的 PostCSS、Vitest 與相關相依後，`npm audit` 回報 0 項。 | `PASS` |
+| Docker 服務整合 | 開發 Compose 的 PostgreSQL、Redis 與 MinIO 啟動並通過健康檢查。158 項後端指定回歸通過，含 20 組 MinIO 錯誤 ETag、正確合併、重複提交及刪除，以及 10 組資料庫已提交的 Redis 重複補派。主機 API 驗證 10／30 分鐘合成壓力片的中斷續傳，已確認分片重傳 0。30 分鐘案例另驗證物件已合併、DB 尚未提交的中斷點。PostgreSQL 空庫升級及 `0003` 往返通過。 | `PASS` |
+| 生產 Compose 本機驗收 | API、Worker、Web、PostgreSQL、Redis、MinIO 六個服務啟動。11 秒實拍 HEVC 走 Web 入口登入、五片上傳、未驗證拒播、Worker 分析、原片與代理 206、214 組代理／原片 PTS、離線教練報告、一般與 Tracer MP4 及 sidecar 下載。API 確實回傳 Secure、HttpOnly Cookie，測試在本機 HTTP 手動帶入此 Cookie。 | `PASS` |
+| RQ 故障與到期回收 | 主機 Worker 連隔離 PostgreSQL、Redis、MinIO。於一般匯出進入處理時對測試 Workhorse 送出 SIGKILL，同一工作補派 1 次。重新下載後 ffprobe 可解析，將該工件設為到期後，工作狀態 `expired` 且 MinIO HEAD 回 404。 | `PASS` |
+| macOS 雙球同步 | 以實拍衍生的 30／60 fps H.264 片段從場次頁依測試上桿頂點對齊。在 420 點寬視窗播放，依 `requestVideoFrameCallback.mediaTime` 取 30 組實際呈現時間。P95 與最大漂移均 33.33 ms，門檻 ≤100 ms。對齊錨點為手動測試設定。 | `PASS` |
+| macOS Tracer | 在原生瀏覽器使用 11 秒實拍 HEVC 驗證原片、DOM 編修、版本回滾與下載。每種輸出使用同編碼無軌跡對照。匯出畫面通過 24／24 取樣點，最大中心線偏移 1.3448 px（1080p 基準），最大抽樣影格差 0 幀。下載 H.264 含聲軌。手動軌跡僅供畫面對照。另以 5 px 故障注入確定驗收會拒絕失真。 | `PASS` |
+| 較大驗收矩陣 | 其他任務類型的完整斷點與併發組合、效能基線、各旋轉與來源切換組合、公開 HTTPS 部署與該環境的代理及 APM 日誌尚未完整測量。 | `NOT_VALIDATED` |
+| 真實 iPhone 及追蹤效度 | iPhone Safari 實際斷線、10／30 分鐘真實長片回顧、五位球友實機操作、120／240 fps 原片與雙人盲測未執行。Gate 2／3 自動追蹤維持 `BLOCKED / NOT_VALIDATED`。 | `NOT_VALIDATED` |
+
+重跑長片傳輸請指定隔離 PostgreSQL、Redis 與 MinIO，設定 `GSL_MINIO_E2E=1 GSL_LONG_MEDIA_E2E=1` 後執行 `pytest -q tests/test_vnext_media_completion.py`。匯出中斷使用 `scripts.verify_vnext_worker_recovery`，macOS 呈現取樣使用 `scripts.verify_vnext_comparison_webkit`，Tracer 像素與下載使用 `scripts.seed_vnext_webkit_fixture` 及 `scripts.verify_r4_webkit`。
+
+## vNext / R5 實作回歸（2026-11-15）
+
+| 層級 | 實際證據 | 狀態 |
+| --- | --- | --- |
+| 後端指定回歸 | 活的隔離 PostgreSQL／Redis 與暫存 Local Storage。使用 `pytest` 跑 vNext 四個測試檔、儲存／Token／離線 LLM、R1/R2、R3/R4、Tracer、Golden Set、姿勢比較、評分與教練，共 117 項通過。含 SQLite 預覽、採用、回滾及 revision 衝突測試，另有生產路徑未驗證原片拒絕串流測試。 | `PASS` |
+| 前端 | `npm --prefix apps/web run lint`、`npm --prefix apps/web test`（10 項通過）、`npm --prefix apps/web run build`。 | `PASS` |
+| 設定與合約 | `mypy apps packages`（80 檔），指定 Ruff 檢查，OpenAPI 與 TypeScript 重新產生，既有 HTTP 操作及成功狀態比較。 | `PASS` |
+| Docker 服務整合 | PostgreSQL 16 migration 於 `0003` 與 head 往返。測試 DB 已提交但 API 尚未派送的情境，Redis 補派兩次只有一筆。MinIO 不在此證據範圍。 | `PASS` |
+| 同來源 HTTP smoke | 實際啟動 Next.js 正式建置與 FastAPI，使用隔離 PostgreSQL、Redis、Local Storage 和合成短片。驗證登入、Cookie、上傳、原片 206、場次刪除、舊 Cookie 撤銷。 | `PASS` |
+| 真實素材和裝置 | 未執行新版 iPhone Safari、10／30 分鐘實際斷線續傳、WebKit 像素比對或 120／240 fps 雙人標註盲測。 | `NOT_VALIDATED` |
+| MinIO 完整 Compose | Docker Hub 與 Quay 拉取映像失敗。 | `BLOCKED` |
+
+## vNext / R5 審查基準（2026-11-15）
+
+- 靜態核對 `d7d7ccc` 的原始碼、資料表、已簽入的 OpenAPI、CI 及 [Round 30 接手說明書](SOL_6_1_HANDOFF_AND_REVIEW_GUIDE.md)。
+- 本次僅交付審查與計畫。單元、SQLite、Docker E2E、實機與盲測的 [新門檻](VNEXT_R5_ARCHITECTURE_REVIEW_AND_ROADMAP.md) 尚未執行。下列 Round 29／30 數字仍屬原有歷史證據，自動 Gate 2／3 維持 `BLOCKED / NOT_VALIDATED`。
+
 > 本報告記錄 R0–R12 每輪測試實際執行結果與瀏覽器實測證據。所有紀錄皆來自真實執行之命令與輸出，絕不虛構。
 
 ## 1. 測試環境資訊
@@ -16,6 +129,11 @@
 
 | 輪次 | 測試範圍 | 執行指令 | 通過 / 失敗 | 性質 (Real / Mock) | 狀態 |
 |---|---|---|---|---|---|
+| **Round 30 全專案重審、靜態檢查與安全修復 (Storage IDOR/Traversal, Worker Runtime, UI Error Handling, Sol 6.1 Handoff)** | 後端型別、Lint、前端建置/單元測試、離線單元/CV/Tracer/Security 測試 | `.venv/bin/mypy apps packages && .venv/bin/ruff check apps packages tests/test_storage_security_guards.py --select F,B,E7,E9 --ignore B008 && npm --prefix apps/web run lint && npm --prefix apps/web test && npm --prefix apps/web run build` + `.venv/bin/pytest -q` (14 離線測試檔) | mypy `0 issues (63 files)`；ruff `All checks passed`；Web lint `0 errors`、Vitest `2 passed (8/8)`、Next build `10/10 routes`；離線 Pytest `82 passed, 1 skipped`（註：修復前全倉基線 pytest 中 25 個 live Postgres 整合測試因本機 Docker 資料庫未啟動 `localhost:25432 Connection refused` 而失敗） | Real Code / Offline SQLite & Synthetic CV (`BLOCKED` live Postgres) | **PASS**（離線/靜態/建置）；Live DB `BLOCKED` |
+| **Round 29 Golf Swing Lab R4 — PR #4 第三輪獨立審查暨 Beta 發行前最後驗收 (Mac Test App Bundle, No-Port-Kill Guards, True State Changes, Strict Audio & Full Regression)** | 依照《Golf Swing Lab R4 — 第三輪獨立審查暨 Beta 發行前最後驗收指令》修復：P0-A 獨立測試版 App Bundle 實機運行驗收（新增 `scripts/verify_r4_mac_bundle.py`，以 Mach-O 二進位檔實機啟動 `/tmp/Golf Swing Lab R4 Test.app/Contents/MacOS/GolfSwingLab` (PID 74137)，Bundle ID `com.golfswinglab.desktop.r4test`，版本 `1.4.0-r4test`，架構屬性誠實記錄為 `repo-dependent developer Mac app`；驗證 Studio 路由 HTTP 200、手動設定拋物線 70 點位、MP4 匯出成功、退出後 Sidecar 子程序清理無孤兒進程、測試前後正式版 `/Applications/Golf Swing Lab.app` v1.0.0 SHA256 100% 恆等）；P0-B 驗收工具徹底移除暴力 kill-9（改用 loopback port 探測，佔用時退出 `BLOCKED_PORT_IN_USE`，僅清理本次 Popen PID；`tests/test_no_port_kill_guards.py` 2 passed）；P0-C Step 1 & Step 2 真實狀態變更校驗（Step 1 斷言 `source=original`、HTTP 響應頭 `x-gsl-media-source: original`、影片寬高 1080x1920、`requestVideoFrameCallback` 計數 > 0 且 PTS 單調遞增；Step 2 斷言 Launch/Apex/Landing 坐標落庫、切換 track 至 ball 後新增手動點、拖曳坐標變更 $\Delta > 0$、Undo 回退、Redo 恢復、Reload 持久化；24/24 Checkpoints 100% 通過，最大中心線偏移 `1.312 px <= 2.0 px`，平均 `0.401 px`，影格差 `0.0 幀`）；P1-A 破壞模式返回碼語意分離（CLI sabotage 觸發 fail-closed 退出 1，正常通過退出 0；`tests/test_parity_sabotage_and_guards.py` 6 passed）；P1-B 聲畫同步嚴格區分「保留音訊」與「原片無音訊」（`evaluate_r4_real_media.py` 在 `audio_mode == "preserve"` 且無音訊時標記 `FAIL_AUDIO_STREAM_MISSING`，無音訊時標記 `NOT_APPLICABLE`；24 組 Export Profiles 與 1/2/3/5/10 批次合輯全數通過，drift=0.0ms）；P1-C 全量回歸驗證（後端全量 pytest 167 passed, 1 skipped；前端 Vitest 8/8 passed；Next.js build 10/10 路由 0 錯誤；25 桿切片素材庫評估 0 錯誤）；終局判定：`MANUAL_STUDIO_BETA_READY`，Gate 2/3 誠實維持 `BLOCKED / NOT_VALIDATED`。 | `PYTHONPATH=. .venv/bin/python scripts/verify_r4_mac_bundle.py` + `PYTHONPATH=. .venv/bin/python scripts/verify_r4_webkit.py --sabotage none` + `.venv/bin/pytest tests/test_no_port_kill_guards.py tests/test_parity_sabotage_and_guards.py -v` + `.venv/bin/pytest -q` + `PYTHONPATH=. .venv/bin/python scripts/evaluate_r4_real_media.py` + `npm --prefix apps/web test` + `npm --prefix apps/web run build` | 167 / 167 後端全量測試通過 (100%), 1 skipped, 0 failed; Mac Test App Bundle 實機運行 100% PASS, 正式版 App 100% untouched SHA256 恆等; WebKit E2E 24/24 Checkpoints 100% 通過 (max offset 1.312px <= 2.0px, frame delta 0.0), Sabotage 負面測試 6/6 通過, 無暴力殺 Port 單元測試 2/2 通過, 前端 Vitest 8/8 通過, Next.js 10 路由 0 錯誤, 素材庫評估 25/25 切片與 24/24 匯出矩陣全數通過 | Real (macOS 原生 Mach-O 二進位 App Bundle, macOS 原生 WKWebView, 實拍 1080p MOV, FFmpeg 9.0.2, 本機 SQLite DB, 沙盒測試 App) | `PASS` (全面修復驗收通過，終局判定 MANUAL_STUDIO_BETA_READY，Gate 2/3 誠實維持 `BLOCKED / NOT_VALIDATED`) |
+| **Round 28 Golf Swing Lab R4 — PR #4 第二輪獨立審查暨嚴格修復驗收 (Fail-Closed WebKit E2E, Sabotage Parity Guards, Strict Audio & Full Regression)** | 依照《Golf Swing Lab R4 — PR #4 第二輪獨立審查暨 Gemini 4 Argon 嚴格修復指令》全面修復：P0-A 驗收腳本 Fail-Closed 保護與非零退出碼（`scripts/verify_r4_webkit.py` 頂層 hard assert、step1~step4 嚴格布林判定、`sys.exit(1)` 退出保護、CLI `--sabotage` 破壞模式）；P0-B 像素級 Parity 演算法修正（前景遮罩提取、藝術段交替虛線驗證、0.1s 整數影格對齊、24/24 Checkpoints 100% 通過，最大中心線偏移 `1.9989 px <= 2.0 px`，平均 `0.467 px`，影格差 `0.0 幀`；5 項 Sabotage 負面測試 5/5 PASSED）；P0-C 原生 WKWebView DOM 點擊與 `<canvas>` MouseEvent（起飛、最高、落地、微調點、Undo/Redo、立即匯出與 F5 重載持久化）；P1-A 音訊 Preserve 失敗嚴格 Fail-Closed（單段與批次合輯於原片有聲且 preserve 時若 mux 失敗或無音軌拋出 `RuntimeError`，杜絕靜默退回無聲；無音訊時明確標記 `source_has_audio=False`）；P1-B A/V Drift 口徑更名為 `_probe_stream_interval_alignment_ms`，聲畫知覺同步誠實標記 `NOT_VALIDATED_PERCEPTUAL_SYNC`；P1-C 原片串流嚴格 Original-Only（404 拒絕 fallback、注入 `X-GSL-Media-Source: original`）；P1-D 全量回歸驗證（後端 pytest 163 passed, 2 skipped, 0 failed；前端 Vitest 8/8 passed；Next.js build 10/10 路由 0 錯誤；25 桿切片素材庫評估 0 錯誤）；P1-E 實拍素材母體統計嚴格拆解（6 原片、25 切片、4 場次、P50 為模型估計不確定度，Gate 2/3 誠實維持 `BLOCKED / NOT_VALIDATED`）；P1-F 串流記憶體滑動視窗隊列保護。 | `PYTHONPATH=. .venv/bin/python scripts/verify_r4_webkit.py --sabotage none` + `PYTHONPATH=. .venv/bin/python scripts/verify_r4_webkit.py --sabotage 5px` + `.venv/bin/pytest tests/test_parity_sabotage_and_guards.py -v` + `.venv/bin/pytest -q` + `PYTHONPATH=. .venv/bin/python scripts/evaluate_r4_real_media.py` + `npm --prefix apps/web test` + `npm --prefix apps/web run build` | 163 / 163 後端全量測試通過 (100%), 2 skipped, 0 failed; WebKit E2E 24/24 Checkpoints 100% 通過 (max offset 1.9989px <= 2.0px, frame delta 0.0), Sabotage 負面測試 5/5 通過 (5px 破壞精準攔截), 前端 Vitest 8/8 通過, Next.js 10 路由 0 錯誤, 素材庫評估 25/25 切片與 24/24 匯出矩陣全數通過 | Real (macOS 原生 WKWebView, 實拍 1080p MOV, FFmpeg 9.0.2, 本機 SQLite DB, 沙盒測試 App) | `PASS` (全面修復驗收通過，Gate 2/3 誠實維持 `BLOCKED / NOT_VALIDATED`) |
+| **Round 27 Golf Swing Lab R4 — PR #4 獨立審查與全面修復驗收 (Full Defect Remediation, Real Media Evaluation, E2E WKWebView & 24/24 Visual Parity Audit)** | 依照《R4 PR #4 獨立審查與修復指令》逐項修復：P0-1 移除未經審核之手動點合成軌跡，維持 Gate 2/3 客觀 `BLOCKED / NOT_VALIDATED`；P0-2 原生 WebKit Canvas vs FFmpeg MP4 真實像素級比對（24/24 Checkpoints 100% 通過，最大中心線偏移 `1.356 px <= 2.0 px`，平均 `0.256 px`，時間差 `0.5 幀 <= 1.0 幀`）；P0-3 25 支實拍原片客觀切片評估（桿頭遮蔽率 35%~50%，球路缺乏 120fps+ 攝影機客觀拒絕）；P0-4 0 點球路切片至手動標定完整互動與持久化；P0-5 60fps 幀同步循環 (`rvfcSupported: true`)；P1-1 原片高解析串流 (`Source: ORIGINAL`, 1080x1920)；P1-2 逐幀拖曳與 Undo/Redo；P1-3 Studio 擊球時間覆寫與 R3 讀寫隔離；P1-4 24 種匯出配置矩陣與 1/2/3/5/10 連續合輯 A/V 零漂移 (`0.0 ms`)；P1-5 Mac 原生 App `/Applications/Golf Swing Lab.app` 保持原始 `v1.0.0` 零修改；後端 25/25 測試通過，前端 8/8 測試通過，Next.js build 0 錯誤。 | `PYTHONPATH=. .venv/bin/python scripts/verify_r4_webkit.py` + `.venv/bin/pytest tests/test_tracer_contracts_and_math.py tests/test_tracer_engines.py tests/test_tracer_api_and_security.py -v` + `npm --prefix apps/web test` + `npm --prefix apps/web run build` + `PYTHONPATH=. .venv/bin/python scripts/evaluate_r4_real_media.py` | 25 / 25 後端測試全數通過 (100%), 前端 Vitest 8/8 通過, Next.js build 0 錯誤, WebKit E2E 24/24 Checkpoints 100% 通過 (max offset 1.356px, max frame delta 0.5), 24 組匯出與合輯音畫漂移 0.0ms | Real (macOS 原生 WKWebView, 原片 1080p MOV, FFmpeg 9.0.2, 本機 SQLite DB, 沙盒測試 App) | `PASS` (全面修復驗收通過，Gate 2/3 誠實維持 `BLOCKED / NOT_VALIDATED`) |
+| **Round 26 Golf Swing Lab R4 — Golf Tracer Studio 工程整合 (Swing Tracer, Shot Tracer, Flight FX, Studio Editor & Native Export)** | Phase 0 基準盤點與資料庫備份 (`pre_r4_baseline_20261031.dump`)；Phase 1 單一時間權威 `source_pts_us`、直立座標系 `Normalized Upright Display Space`、Alembic `0003_tracer_studio.py` 8 張表、`/api/tracer/*` 端點與 `/tracer-studio/[projectId]` 逐幀編輯器（Copy-on-Write 修訂版、R3 `SwingEvent`/`SwingScore` 100% 零干擾）；Phase 2 Swing Tracer（`ClubheadDetector` + Canny/CLAHE/HoughLinesP 桿身幾何端點估算 `shaft_geometry_estimated`，0 點使用手腕座標冒充桿頭；缺 Gated `swingtrace-yolo11m.pt` 權重誠實標記 `BLOCKED_SWING_AUTO` / `NEEDS_REVIEW`）；Phase 3 Shot Tracer（`BoundedFrameReader` 高解析串流與長片 HEVC FFmpeg seek 備援、雙向左右飛球 ROI、`golf_ball_yolov8n.pt` + 光流 + PTS `dt` 卡爾曼、靜止球與背景固定亮點排除、空揮零假球道）；Phase 4–5 Flight FX 6 種風格 (`clean`, `neon`, `beam`, `gradient`, `tail`, `pulse`)、6 組單球匯出矩陣 (`original`/`16:9`/`9:16` × `30`/`60fps` × `preserve`/`mute`) 與 2 球合輯匯出（最大座標誤差 `0.6647px <= 2.0px`，最大時間差 `0.50F <= 1.0F`）、`scripts/build_mac_app.sh` v1.4.0 安全升級與原生 `WKWebView` 截圖驗證 (`docs/r4/webkit_tracer_studio.png`)。 | `.venv/bin/pytest -q` + `npm --prefix apps/web test -- --run` + `npm --prefix apps/web run build` + `PYTHONPATH=. .venv/bin/python scripts/evaluate_r4_real_media.py` + `PYTHONPATH=. .venv/bin/python scripts/verify_r4_webkit.py` | 157 / 157 後端測試通過 (100%), 前端 Vitest 7/7 通過, Next.js build 0 錯誤, 6 組單球匯出 + 2 球合輯 Parity 100% PASS, 原生 WebKit 0 JS 錯誤 | Real (PostgreSQL 16, 實拍 1080p HEVC 原片, FFmpeg 9.0.2, macOS 原生 WKWebView) | `PASS` (Gates 1/4/5/6 `PASS`; Gate 2 `BLOCKED_SWING_AUTO`; Gate 3 `NOT_VALIDATED`) |
 | **Round 25 Golf Swing Lab R3 — 最後驗收證據收尾 (WebKit Step 7 Dual-Axis Assertions & Dynamic Criteria Audit)** | P0：修正交付報告中的 Git SHA 與實際版本一致性，在腳本中明確區分 `source_commit_sha` 與 `commit_sha` 為基準 SHA `e1449fc04f1e298609bb8e656a4367f62d22d912`，正確標明測試時所用的 source commit、工作樹狀態與測試時間，不要求包含報告的最終 commit SHA 與報告內的來源 SHA 自我相等；P0：擴充 WebKit GUI Step 7，實際斷言雙軸標籤及其內容（涵蓋 In Range, Out of Range, Aligned, Significant, Moderate, 非認證參考區間說明），Python 端以 `dual_axis_pass` 嚴格布林斷言；P0：驗收報告中的保證性欄位徹底拔除硬編碼 True，改由實際斷言從 `step_results` 動態計算，保證性欄位改為文字動態狀態 `truthfulness_and_anti_hallucination_verification`；全量測試通過：專項測試 31/31 PASSED (100%)、示範庫 18/18 100% 健全、WebKit GUI 7 大步驟 100% PASS；維持全部既有資料庫、影片、18 筆示範庫、姿勢評分、Priority Fix、雙球比較不變；完成後推送至 PR #3 分支，嚴禁自行合併 main。 | `uv run python scripts/verify_webkit_r3_slowmo_and_coach.py` + `uv run python scripts/generate_real_api_posture_report.py` + `uv run python scripts/verify_18_reference_swings.py` + `uv run pytest tests/test_quantitative_posture_comparison.py -v` | WebKit GUI 7 步驟 100% PASS (雙軸標籤全數通過, 標籤動態計算, 非認證說明存在, 10張截圖存證), 專項測試 31/31 PASSED, 示範庫 18/18 100% 健全 | Real (macOS 原生 WebKit WKWebView, Port 28000 API, Port 23000 Web, PostgreSQL 16, 本機 18 筆示範庫) | `PASS` (最後驗收證據收尾全面通過，PR #3 更新完畢，待負責人授權合併) |
 | **Round 24 Golf Swing Lab R3 — FINAL Merge Gate (Benchmark & Relative Decoupling, Optimal Semantics, Dual-Axis UI & Regression Suite)** | P0：修正 Benchmark 與 Relative Difference 混淆，嚴格分離 Relative Difference（與示範相對差異）、Experimental Benchmark（是否落在常模區間）與 Coaching Eligibility（是否構成改善建議資格）；在 7I 上下桿節奏比（`swing_tempo_ratio`）中，使用者 User = 3.27:1 落在 2.7~3.3 區間內，示範 Ref = 1.90:1（非典型節奏），兩者雖有顯著時間差異（delta = +1.37），但系統明確標記為個人風格差異（`status = "aligned"`），說明文字客觀指出風格差異無動作缺陷證據，`_build_priority_fix` 守衛排除任何 `within_benchmark` 之指標，排除後 7I 唯一真實缺陷為 `address_spine_tilt`（User 27.1° vs Ref 35.6°，偏直立 -8.5°，常模 36~44°，`outside_benchmark`），精準配發「站姿髖關節鉸鏈（Hip Hinge）前傾設定 Drill」；P1：修正 Optimal 語意，在 Driver 站姿前傾中，User 27.1° vs Ref 26.9°，Delta = +0.2°，雙方數值相近但均低於常模 36~44°，系統標註為 `status = "aligned"`，說明文字客觀指出「與示範相符但低於實驗性參考區間」，絕不冒充 optimal；P1：前端展示雙軸結果，在 `SwingComparisonPlayer.tsx` 比較表中展示常模狀態標籤（`區間內`/`區間外`）與示範相對標籤（`吻合`/`微差`/`顯著`），附註實驗常模非認證標準；P1：新增 6 大專項回歸測試（區間內非缺陷、雙方超出但相近非 optimal、均在區間內且相符為 optimal、示範資料不足無假 Drill、示範切換動態變更、Priority Fix 不與客觀評述矛盾）；全矩陣自動化驗收：專項測試 **31 / 31 PASSED (100%)**、後端全量測試 **135 / 135 PASSED (100%)**、Next.js 15.5.28 9/9 靜態路由 build 0 錯誤、示範庫 18/18 100% 健全、macOS 原生 WebKit WKWebView 7 大步驟 100% 全數通過（PASS），產出 10 張真實 WebKit 截圖存證與完整報告；嚴禁自行合併 main，已推送到 PR #3 分支，待負責人授權合併。 | `uv run pytest tests/test_quantitative_posture_comparison.py -v` + `uv run python scripts/generate_real_api_posture_report.py` + `uv run python scripts/verify_18_reference_swings.py` + `uv run pytest tests/` + `npm --prefix apps/web run build` + `uv run python scripts/verify_webkit_r3_slowmo_and_coach.py` | 135 / 135 後端全量測試通過 (100%), 前端 9 路由 0 錯誤, WebKit GUI 7 步驟 100% PASS (連續時間序列單調遞增, Hard Seek 0 次, 7I 節奏常模保護, Driver 前傾解耦 optimal, 雙軸標籤展示, 10張截圖存證), 專項測試 31/31 PASSED, 示範庫 18/18 100% 健全 | Real (macOS 原生 WebKit WKWebView, Port 28000 API, Port 23000 Web, PostgreSQL 16, 本機 18 筆示範庫) | `PASS` (FINAL Merge Gate 全面通過，Personal Beta 釋出就緒，待負責人授權合併) |
 | **Round 23 Golf Swing Lab R3 — Final Scientific Integrity & Merge Gate (Pelvic 2D Kinematics, Dual-Axis Optimal & Diagnostic Precedence)** | 第一階段骨盆 2D 平面幾何指標運動學誠信修正：`impact_hip_clearance` 更名為「擊球骨盆2D相對位移比」（保留 `id` 相容），移除單向 `is_higher_better` 假設（設定 8.0%~18.0% 雙向常模），徹底拔除「左臀後退清開空間 Drill」，安全降級為純客觀幾何觀察（`actionable_drill = None`），在 summary 與 docstring 明確揭露 2D 歐氏距離無法推論 3D 旋轉之物理局限；新增合成測試驗證向前、向後、下蹲、拔起四種不同方向等距位移百分比完全相等且不誤判旋轉；第二階段 Optimal 判定與參考區間雙軸分離：明確分離相對示範比較（`relative_status`）與常模區間評估（`benchmark_status`），在越小越好指標中使用者數值小於示範但超出參考區間時（頭部位移 11.1% < 28.8% 但 > 8.0%），系統絕不給予 `optimal`，標為 `moderate_diff` 並客觀說明，新增合成測試驗證；第三階段 Priority Fix 可診斷性與適用性優先排序：建立 `ACTIONABLE_DRILL_METRICS` 與 `OBSERVATION_ONLY_METRICS`，排除使用者優於示範之項目，優先從具備 Actionable Drill 之動作缺陷挑選，純觀察指標降級；第四階段報告一致性：`generate_real_api_posture_report.py` 整合動態 UTC、Git SHA、Branch、工作樹狀態，各項度量 100% 由真實 API 自動對齊至 `real_api_posture_comparison_report.json`；第五階段全矩陣自動化驗收：專項測試 25/25 PASSED、離線 LLM 守衛 9/9 PASSED、18 筆示範庫 18/18 100% 完整健全、後端全套測試 **129 / 129 PASSED (100%)**（包含 2 分鐘長影片 12 球全量 CV 基準評估）、Next.js 15.5.28 9/9 靜態路由 build 0 錯誤、macOS 原生 WebKit WKWebView 7 大步驟 100% 全數通過（PASS），產出 10 張真實 WebKit 截圖存證與完整報告；第六階段發行管制：未自行合併 main，僅推送到 `feat/r3-offline-coach-and-slow-motion` 分支，更新 PR #3。 | `uv run pytest tests/test_quantitative_posture_comparison.py -v` + `uv run pytest tests/test_offline_llm_guard.py -v` + `uv run python scripts/verify_18_reference_swings.py` + `uv run python scripts/generate_real_api_posture_report.py` + `uv run pytest tests/` + `npm --prefix apps/web run build` + `uv run python scripts/verify_webkit_r3_slowmo_and_coach.py` | 129 / 129 後端全量測試通過 (100%), 前端 9 路由 0 錯誤, WebKit GUI 7 步驟 100% PASS (連續時間序列單調遞增, Hard Seek 0 次, 骨盆幾何更名與假Drill拔除, Optimal雙軸分離, 7I Priority Fix站姿前傾優先, Token零洩漏), 專項測試 25/25 PASSED, 示範庫 18/18 100% 健全 | Real (macOS 原生 WebKit WKWebView, Port 28000 API, Port 23000 Web, PostgreSQL 16, 本機 18 筆示範庫) | `PASS` (Final Scientific Integrity & Merge Gate 全面通過，Personal Beta 釋出就緒，待負責人授權合併) |
@@ -464,6 +582,88 @@
   - 正式報告：`docs/reports/swing_comparison_r2_report.json`
 
 
+---
 
+## 17. Round 29: Golf Swing Lab R4 — PR #4 第三輪獨立審查暨 Beta 發行前最後驗收 (2026-11-02)
 
+### 17.1 核心修復與技術亮點
+1. **P0-A 獨立測試版 Mac App Bundle 實機運行驗收 (`scripts/verify_r4_mac_bundle.py`)**：
+   - 透過 Mach-O 二進位檔實機啟動 `/tmp/Golf Swing Lab R4 Test.app/Contents/MacOS/GolfSwingLab`（啟動 PID 74137）。
+   - 捕捉系統級特徵：Bundle ID `com.golfswinglab.desktop.r4test`、Bundle Version `1.4.0-r4test`。
+   - Launcher 本質是透過向上搜尋專案目錄與 `.venv/bin/python` 執行，架構屬性誠實記錄為 `repo-dependent developer Mac app`，絕不宣稱為 standalone。
+   - 實機驗證 Studio 路由 `GET http://127.0.0.1:23000/tracer-studio/{id}` HTTP 200。
+   - 實機驗證手動設定起飛/最高/落點產生 70 個拋物線點位（`Rev #179`）並立即匯出 9.27MB MP4 短片。
+   - 驗證正常退出後，Sidecar 子程序（FastAPI 28000、Next.js 23000）被安全清理，0 孤兒進程。
+   - 驗證正式版 `/Applications/Golf Swing Lab.app` v1.0.0 測試前後 Info.plist 與 binary 之 SHA256 100% 恆等（Untouched）。
+   - 產出結構化報告：`/tmp/r4_mac_bundle_report.json`。
+
+2. **P0-B 驗收工具徹底移除暴力殺 Port 邏輯 (`scripts/verify_r4_webkit.py` & `tests/test_no_port_kill_guards.py`)**：
+   - 徹底拔除 `lsof -ti :28000 -ti :23000 | xargs kill -9`。
+   - 新增 `is_port_in_use(port)` loopback 探測，若被佔用立即拋出 `RuntimeError("BLOCKED_PORT_IN_USE...")` 安全退出，絕不強行終止未由本輪產生的外部服務。
+   - 僅對本次由 `Popen` 啟動並記錄 PID 之開發進程於 `finally` 區塊中進行 `terminate()` 清理（超時後才 `kill()`）。
+   - 撰寫負面測試 `tests/test_no_port_kill_guards.py`，驗證在 28000 端口放置 dummy server 時驗收程序拒絕誤殺，dummy server 依然完好存活（2 passed in 2.45s）。
+
+3. **P0-C Step 1 & Step 2 真實狀態變更校驗 (`scripts/verify_r4_webkit.py`)**：
+   - **Step 1 影格與串流狀態校驗**：
+     - 驗證 `videoSrc` 明確包含 `source=original`。
+     - 透過原生 HTTP 探針校驗 HTTP 響應頭 `x-gsl-media-source: original`。
+     - 驗證影片解碼尺寸為真實 1080x1920。
+     - 驗證畫布渲染 `Source: ORIGINAL` 綠色徽章。
+     - 驗證 `requestVideoFrameCallback` 真正被調用且計數 > 0，PTS 序列嚴格單調遞增（`pts_advanced: true`）。
+   - **Step 2 空間錨點與編輯狀態校驗**：
+     - 點擊「🚀 標定起飛球位」->「⛰️ 標定最高點」->「🎯 標定落點」，透過 API 檢驗 `launch_xy_norm`, `apex_xy_norm`, `landing_xy_norm` 坐標真正落庫。
+     - 切換軌道至 `ball` 後執行手動加點，驗證 `rev_add > rev_landing` 且新增點位包含 `manual` 屬性。
+     - 拖曳手動點，驗證坐標發生真實變更（$\Delta > 0$）且 `rev_move > rev_add`。
+     - 點擊 Undo 驗證版本回退，點擊 Redo 驗證版本恢復。
+     - 重新載入（Reload）頁面，驗證持久化點位與修訂版 100% 吻合（Rev 193、70 點位）。
+
+4. **P1-A 破壞模式（Sabotage）返回碼語意分離 (`scripts/verify_r4_webkit.py` & `tests/test_parity_sabotage_and_guards.py`)**：
+   - 在 CLI `--sabotage` 破壞模式下，驗證器檢測出注入之缺陷時以 `sys.exit(1)` 退出（Fail-Closed）；若未能抓出錯誤則以 `sys.exit(2)` 退出。
+   - 正常模式無注入且全部通過時以 `sys.exit(0)` 退出。
+   - 專項測試 `test_verify_r4_webkit_cli_sabotage_exit_semantics` 驗證外部 runner 攔截 exit code 1 並確認守衛有效性（6 passed in 1.04s）。
+
+5. **P1-B 聲畫同步嚴格區分「保留音訊」與「原片無音訊」(`scripts/evaluate_r4_real_media.py`)**：
+   - 探針檢驗 `audio_mode == "preserve"` 時，若原片無音軌或靜音，明確標記 `container_alignment_within_100ms=False` 與 `perceptual_sync_status="FAIL_AUDIO_STREAM_MISSING"`。
+   - 若 `audio_mode == "mute"` 或原片刻意不保留音訊，明確標記為 `NOT_APPLICABLE`。
+   - 24 組 Export Profiles 矩陣與 1/2/3/5/10 批次合輯全部完成驗收，audio=True 時 drift=0.0ms，audio=False 時 drift=None。
+
+### 17.2 最新自動化測試與驗收數據
+- **後端全量測試套件 (Pytest)**：
+  - 執行指令：`.venv/bin/pytest -q`
+  - 測試結果：**167 passed, 1 skipped (0 failed) in 225.94s (0:03:45)**
+- **前端單元測試套件 (Vitest)**：
+  - 執行指令：`npm --prefix apps/web run test`
+  - 測試結果：**Test Files 2 passed (2), Tests 8 passed (8) in 427ms**
+- **Next.js 生產建置打包**：
+  - 執行指令：`npm --prefix apps/web run build`
+  - 測試結果：**10 / 10 靜態與動態路由 100% 編譯成功，0 語法錯誤，0 類型錯誤**
+- **原生 macOS 測試版 App Bundle 實機運行**：
+  - 執行指令：`PYTHONPATH=. .venv/bin/python scripts/verify_r4_mac_bundle.py`
+  - 測試結果：**EXIT 0 (100% PASS)**，產出 `/tmp/r4_mac_bundle_report.json`
+- **真實像素級 Visual Parity 檢驗 (WebKit Canvas vs FFmpeg MP4)**：
+  - 執行指令：`PYTHONPATH=. .venv/bin/python scripts/verify_r4_webkit.py --sabotage none`
+  - 測試結果：**24/24 Checkpoints 100% 通過 (EXIT 0)**
+    - 最大中心線偏移：**`1.312 px`**（$\le 2.0\text{ px}$ 門檻）
+    - 平均中心線偏移：**`0.401 px`**
+    - 影格時間差：**`0.0 幀`**
+    - 階段分色與藝術虛線特徵：**100% 吻合**
+- **無暴力殺 Port 安全單元測試**：
+  - 執行指令：`.venv/bin/pytest tests/test_no_port_kill_guards.py -v`
+  - 測試結果：**2 passed in 2.45s**
+- **Sabotage 破壞模式與 Fail-Closed 專項測試**：
+  - 執行指令：`.venv/bin/pytest tests/test_parity_sabotage_and_guards.py -v`
+  - 測試結果：**6 passed in 1.04s**
+- **25 支實拍切片評估與 24 組 Export Profiles 矩陣**：
+  - 執行指令：`PYTHONPATH=. .venv/bin/python scripts/evaluate_r4_real_media.py`
+  - 測試結果：**EXIT 0 (100% PASS)**
+    - 25 支切片 Swing Tracer：22 支 `NEEDS_REVIEW`（直接桿頭覆蓋率 0.00，純幾何輔助約 39.7%），3 支 `MODEL_UNAVAILABLE`
+    - 25 支切片 Shot Tracer：25 支 `UNAVAILABLE`（物理過濾器 100% 攔截雜訊，0 假球道）
+    - 24 組 Export Profiles：100% 成功產出，A/V drift 0.0ms
+    - 1/2/3/5/10 批次合輯：100% 成功產出，A/V drift 0.0ms
+    - R3 資料庫完整性：620 場次、797 切片、4,480 事件、18 示範庫 100% 完好無損
+    - 正式版 App 安全：`/Applications/Golf Swing Lab.app` v1.0.0 SHA256 100% 恆等
+
+### 17.3 終局判定結論
+- **終局判定**：**`MANUAL_STUDIO_BETA_READY`**
+- **誠信聲明**：Gate 2 (Swing Tracer) 與 Gate 3 (Shot Tracer) 實拍自動追蹤因缺乏商用授權權重與高速快門 Ground Truth，恪守反幻覺原則維持 **`BLOCKED` / `NOT_VALIDATED`**。**嚴格禁止宣告 `R4_FULL_PASS`**。
 

@@ -1,0 +1,731 @@
+{
+  "base_commit": "bba0fa3",
+  "measurement_date": "2026-11-16",
+  "environment": {
+    "mac_model": "Mac15,7",
+    "macos": "26.5.1",
+    "ffmpeg": "9.0.2",
+    "llm_provider": "none"
+  },
+  "worker_recovery": [
+    {
+      "job": "video-analysis",
+      "media": {
+        "source_sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+        "duration_ms": 11458,
+        "codec": "hevc",
+        "size_bytes": 25060883,
+        "width": 1080,
+        "height": 1920,
+        "rate": [
+          16512,
+          275
+        ]
+      },
+      "interrupted_stage": "proxy",
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 0.012
+        },
+        {
+          "state": [
+            "running",
+            "probe"
+          ],
+          "seconds": 1.419
+        },
+        {
+          "state": [
+            "running",
+            "proxy"
+          ],
+          "seconds": 1.62
+        },
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 3.532
+        },
+        {
+          "state": [
+            "running",
+            "probe"
+          ],
+          "seconds": 4.577
+        },
+        {
+          "state": [
+            "running",
+            "proxy"
+          ],
+          "seconds": 4.674
+        },
+        {
+          "state": [
+            "running",
+            "coarse_scan"
+          ],
+          "seconds": 6.015
+        },
+        {
+          "state": [
+            "running",
+            "fine_scan"
+          ],
+          "seconds": 7.857
+        },
+        {
+          "state": [
+            "completed",
+            "completed"
+          ],
+          "seconds": 15.003
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 15.003,
+      "first_proxy_seconds": 5.838,
+      "peak_worker_tree_rss_bytes": 827146240,
+      "peak_sampled_tmp_logical_bytes": 60037340,
+      "recoveries": 1,
+      "output": {
+        "segments": 1,
+        "analysis_attempts": 2,
+        "proxy_and_pts": true
+      }
+    },
+    {
+      "job": "video-analysis",
+      "media": {
+        "source_sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+        "duration_ms": 11458,
+        "codec": "hevc",
+        "size_bytes": 25060883,
+        "width": 1080,
+        "height": 1920,
+        "rate": [
+          16512,
+          275
+        ]
+      },
+      "interrupted_stage": "coarse_scan",
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 0.011
+        },
+        {
+          "state": [
+            "running",
+            "probe"
+          ],
+          "seconds": 1.353
+        },
+        {
+          "state": [
+            "running",
+            "proxy"
+          ],
+          "seconds": 1.463
+        },
+        {
+          "state": [
+            "running",
+            "coarse_scan"
+          ],
+          "seconds": 3.053
+        },
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 3.51
+        },
+        {
+          "state": [
+            "running",
+            "probe"
+          ],
+          "seconds": 4.602
+        },
+        {
+          "state": [
+            "running",
+            "proxy"
+          ],
+          "seconds": 4.698
+        },
+        {
+          "state": [
+            "running",
+            "coarse_scan"
+          ],
+          "seconds": 6.315
+        },
+        {
+          "state": [
+            "running",
+            "fine_scan"
+          ],
+          "seconds": 8.138
+        },
+        {
+          "state": [
+            "completed",
+            "completed"
+          ],
+          "seconds": 14.953
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 14.953,
+      "first_proxy_seconds": 2.779,
+      "peak_worker_tree_rss_bytes": 828211200,
+      "peak_sampled_tmp_logical_bytes": 60125876,
+      "recoveries": 1,
+      "output": {
+        "segments": 1,
+        "analysis_attempts": 2,
+        "proxy_and_pts": true
+      }
+    },
+    {
+      "job": "tracer-analysis",
+      "media": {
+        "source_sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+        "duration_ms": 11458,
+        "codec": "hevc",
+        "size_bytes": 25060883,
+        "width": 1080,
+        "height": 1920,
+        "rate": [
+          16512,
+          275
+        ]
+      },
+      "interrupted_stage": "35",
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "0"
+          ],
+          "seconds": 0.01
+        },
+        {
+          "state": [
+            "running",
+            "10"
+          ],
+          "seconds": 1.26
+        },
+        {
+          "state": [
+            "running",
+            "35"
+          ],
+          "seconds": 1.532
+        },
+        {
+          "state": [
+            "queued",
+            "0"
+          ],
+          "seconds": 3.576
+        },
+        {
+          "state": [
+            "running",
+            "10"
+          ],
+          "seconds": 4.429
+        },
+        {
+          "state": [
+            "running",
+            "35"
+          ],
+          "seconds": 4.608
+        },
+        {
+          "state": [
+            "running",
+            "70"
+          ],
+          "seconds": 12.703
+        },
+        {
+          "state": [
+            "completed",
+            "100"
+          ],
+          "seconds": 12.793
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 12.793,
+      "first_proxy_seconds": null,
+      "peak_worker_tree_rss_bytes": 658391040,
+      "peak_sampled_tmp_logical_bytes": 0,
+      "recoveries": 1,
+      "output": {
+        "revisions": [
+          [
+            "ball",
+            1
+          ],
+          [
+            "club_head",
+            1
+          ]
+        ],
+        "project_state": "needs_review",
+        "swing": "MODEL_UNAVAILABLE",
+        "shot": "UNAVAILABLE"
+      }
+    },
+    {
+      "job": "tracer-analysis",
+      "media": {
+        "source_sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+        "duration_ms": 11458,
+        "codec": "hevc",
+        "size_bytes": 25060883,
+        "width": 1080,
+        "height": 1920,
+        "rate": [
+          16512,
+          275
+        ]
+      },
+      "interrupted_stage": "70",
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "0"
+          ],
+          "seconds": 0.011
+        },
+        {
+          "state": [
+            "running",
+            "10"
+          ],
+          "seconds": 1.366
+        },
+        {
+          "state": [
+            "running",
+            "35"
+          ],
+          "seconds": 1.634
+        },
+        {
+          "state": [
+            "running",
+            "70"
+          ],
+          "seconds": 10.316
+        },
+        {
+          "state": [
+            "queued",
+            "0"
+          ],
+          "seconds": 12.651
+        },
+        {
+          "state": [
+            "running",
+            "10"
+          ],
+          "seconds": 13.544
+        },
+        {
+          "state": [
+            "running",
+            "35"
+          ],
+          "seconds": 13.731
+        },
+        {
+          "state": [
+            "running",
+            "70"
+          ],
+          "seconds": 22.04
+        },
+        {
+          "state": [
+            "completed",
+            "100"
+          ],
+          "seconds": 22.128
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 22.128,
+      "first_proxy_seconds": null,
+      "peak_worker_tree_rss_bytes": 659718144,
+      "peak_sampled_tmp_logical_bytes": 0,
+      "recoveries": 1,
+      "output": {
+        "revisions": [
+          [
+            "ball",
+            1
+          ],
+          [
+            "club_head",
+            1
+          ]
+        ],
+        "project_state": "needs_review",
+        "swing": "MODEL_UNAVAILABLE",
+        "shot": "UNAVAILABLE"
+      }
+    },
+    {
+      "job": "tracer-export",
+      "media": {
+        "source_sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+        "duration_ms": 11458,
+        "codec": "hevc",
+        "size_bytes": 25060883,
+        "width": 1080,
+        "height": 1920,
+        "rate": [
+          16512,
+          275
+        ]
+      },
+      "interrupted_stage": "running",
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 0.01
+        },
+        {
+          "state": [
+            "running",
+            "running"
+          ],
+          "seconds": 1.279
+        },
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 3.537
+        },
+        {
+          "state": [
+            "running",
+            "running"
+          ],
+          "seconds": 4.242
+        },
+        {
+          "state": [
+            "completed",
+            "completed"
+          ],
+          "seconds": 12.44
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 12.44,
+      "first_proxy_seconds": null,
+      "peak_worker_tree_rss_bytes": 1166245888,
+      "peak_sampled_tmp_logical_bytes": 12592697,
+      "recoveries": 1,
+      "output": {
+        "export_bytes": 9332678,
+        "sidecar": true
+      }
+    },
+    {
+      "job": "export",
+      "media": {
+        "source_sha256": "9df04b7b244f56788bdfaf8edd95d7233b807ef87f0bc9ddeab599b5bee15ead",
+        "duration_ms": 11458,
+        "codec": "hevc",
+        "size_bytes": 25060883,
+        "width": 1080,
+        "height": 1920,
+        "rate": [
+          16512,
+          275
+        ]
+      },
+      "interrupted_stage": "processing",
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 0.01
+        },
+        {
+          "state": [
+            "processing",
+            "processing"
+          ],
+          "seconds": 1.386
+        },
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 3.535
+        },
+        {
+          "state": [
+            "processing",
+            "processing"
+          ],
+          "seconds": 4.406
+        },
+        {
+          "state": [
+            "completed",
+            "completed"
+          ],
+          "seconds": 5.693
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 5.693,
+      "first_proxy_seconds": null,
+      "peak_worker_tree_rss_bytes": 956809216,
+      "peak_sampled_tmp_logical_bytes": 53840774,
+      "recoveries": 1,
+      "output": {
+        "export_bytes": 3876211,
+        "sidecar": false
+      }
+    }
+  ],
+  "single_worker_controlled_load": [
+    {
+      "job": "video-analysis",
+      "media": {
+        "source_sha256": "1628ef593ec9fc65728bf82a3d5ae604c484652d7ea0652c8e18de8db6f3387d",
+        "duration_ms": 600000,
+        "codec": "h264",
+        "size_bytes": 5075705,
+        "width": 360,
+        "height": 640,
+        "rate": [
+          15,
+          1
+        ]
+      },
+      "interrupted_stage": null,
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 0.0
+        },
+        {
+          "state": [
+            "running",
+            "proxy"
+          ],
+          "seconds": 1.526
+        },
+        {
+          "state": [
+            "running",
+            "coarse_scan"
+          ],
+          "seconds": 4.345
+        },
+        {
+          "state": [
+            "running",
+            "fine_scan"
+          ],
+          "seconds": 59.253
+        },
+        {
+          "state": [
+            "completed",
+            "completed"
+          ],
+          "seconds": 64.577
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 64.577,
+      "first_proxy_seconds": 3.908,
+      "peak_worker_tree_rss_bytes": 800112640,
+      "peak_sampled_tmp_logical_bytes": 40460900,
+      "recoveries": 0,
+      "output": {
+        "segments": 1,
+        "analysis_attempts": 1,
+        "proxy_and_pts": true
+      }
+    },
+    {
+      "job": "video-analysis",
+      "media": {
+        "source_sha256": "8df1218545e8a50198c065eb24af46e4834afd7bd4bea9360671a7929140924f",
+        "duration_ms": 1800000,
+        "codec": "h264",
+        "size_bytes": 12273049,
+        "width": 360,
+        "height": 640,
+        "rate": [
+          15,
+          1
+        ]
+      },
+      "interrupted_stage": null,
+      "state_history": [
+        {
+          "state": [
+            "queued",
+            "queued"
+          ],
+          "seconds": 0.0
+        },
+        {
+          "state": [
+            "running",
+            "proxy"
+          ],
+          "seconds": 1.526
+        },
+        {
+          "state": [
+            "running",
+            "coarse_scan"
+          ],
+          "seconds": 9.823
+        },
+        {
+          "state": [
+            "running",
+            "fine_scan"
+          ],
+          "seconds": 179.359
+        },
+        {
+          "state": [
+            "completed",
+            "completed"
+          ],
+          "seconds": 184.719
+        }
+      ],
+      "status": "PASS",
+      "elapsed_seconds": 184.719,
+      "first_proxy_seconds": 9.823,
+      "peak_worker_tree_rss_bytes": 771129344,
+      "peak_sampled_tmp_logical_bytes": 116606559,
+      "recoveries": 0,
+      "output": {
+        "segments": 1,
+        "analysis_attempts": 1,
+        "proxy_and_pts": true
+      }
+    }
+  ],
+  "controlled_load_scope": "360×640、15 fps。前段由實拍衍生，之後延長最後一格。每個長度取樣一次。",
+  "webkit_vfr": {
+    "status": "PASS",
+    "cases": [
+      {
+        "rotation": 90,
+        "source_sha256": "0682c26a8082fe70d7c8522df0d3b6b564e90deb6606ac987b6347c43a26d970",
+        "dimensions": [
+          854,
+          480
+        ],
+        "proxy_pairs": 118,
+        "playback_origin_pts_us": 0,
+        "frame_samples": 10,
+        "exact_decoded_frame_matches": 10,
+        "min_gray_mae_margin": 3.454,
+        "fallback_read_only": true,
+        "original_restored": true
+      },
+      {
+        "rotation": 270,
+        "source_sha256": "a0308c053e45841dafc1eb08ef170a181916b7dce87a5117c5900472a25c30e9",
+        "dimensions": [
+          854,
+          480
+        ],
+        "proxy_pairs": 118,
+        "playback_origin_pts_us": 0,
+        "frame_samples": 10,
+        "exact_decoded_frame_matches": 10,
+        "min_gray_mae_margin": 3.451,
+        "fallback_read_only": true,
+        "original_restored": true
+      }
+    ]
+  },
+  "webkit_tracer": {
+    "status": "PASS",
+    "checkpoints": 24,
+    "passed_checkpoints": 24,
+    "max_centerline_offset_px_1080p": 1.3448,
+    "has_audio": true
+  },
+  "local_https": {
+    "status": "PASS",
+    "tls": "TLSv1.3",
+    "secure_httponly_cookie": true,
+    "origin_rejected": true,
+    "cleartext_cookie_omitted": true,
+    "logout_revoked_previous_cookie": true,
+    "protected_ranges": {
+      "206": 2
+    },
+    "local_proxy_log_requests": 33,
+    "plaintext_credentials_in_local_proxy_log": 0
+  },
+  "anchor_edit_export_concurrency": {
+    "status": "PASS",
+    "pytest": "tests/test_vnext_export_race.py::test_ten_concurrent_anchor_edits_and_exports_keep_submission_snapshot",
+    "jobs": 10,
+    "mp4_downloads": 10,
+    "sidecar_matches": 10,
+    "worker_processes": 2
+  },
+  "not_validated": [
+    "公開 HTTPS／APM",
+    "iPhone Safari 真實長片",
+    "五人操作",
+    "120／240 fps 原片及獨立盲測",
+    "其他工作階段中斷及效能分布"
+  ],
+  "automatic_tracer_gates": {
+    "gate_2": "BLOCKED / NOT_VALIDATED",
+    "gate_3": "BLOCKED / NOT_VALIDATED"
+  }
+}

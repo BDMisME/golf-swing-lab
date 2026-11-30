@@ -193,6 +193,8 @@ def generate_proxy_and_thumbnail(
     input_path: str | Path,
     proxy_path: str | Path,
     thumbnail_path: str | Path,
+    *,
+    frame_map_path: Path | None = None,
 ) -> None:
     """生成可供 iPhone Safari 流暢播放與精準 Seek 的 H.264 MP4 Proxy 與首張預覽縮圖。"""
     in_p = Path(input_path)
@@ -206,6 +208,7 @@ def generate_proxy_and_thumbnail(
     proxy_cmd = [
         "ffmpeg",
         "-y",
+        "-copyts",
         "-i",
         str(in_p),
         "-map",
@@ -215,9 +218,9 @@ def generate_proxy_and_thumbnail(
         "-sn",
         "-dn",
         "-vf",
-        "scale='min(720,iw)':-2",
-        "-r",
-        "30",
+        "scale='min(720,iw)':-2,fps=30",
+        "-fps_mode:v",
+        "passthrough",
         "-c:v",
         "libx264",
         "-preset",
@@ -236,7 +239,21 @@ def generate_proxy_and_thumbnail(
         "64k",
         str(proxy_p),
     ]
-    proc = subprocess.run(proxy_cmd, capture_output=True, text=True, timeout=600)
+    stats = frame_map_path.with_suffix(".mux.txt") if frame_map_path is not None else None
+    mapped_cmd = (
+        proxy_cmd[:-1] + ["-stats_mux_pre:v", str(stats), "-stats_mux_pre_fmt:v", "{ptsi} {tbi} {pts} {tb}", proxy_cmd[-1]]
+        if stats is not None else proxy_cmd
+    )
+    proc = subprocess.run(mapped_cmd, capture_output=True, text=True, timeout=600)
+    if stats is not None and proc.returncode != 0 and "Unrecognized option" in proc.stderr:
+        proc = subprocess.run(proxy_cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode == 0 and stats is not None and stats.exists() and frame_map_path is not None:
+        from packages.analysis.proxy_frame_map import mux_frame_map
+
+        try:
+            mux_frame_map(stats, frame_map_path)
+        except ValueError:
+            frame_map_path.unlink(missing_ok=True)
     if proc.returncode != 0:
         raise VideoProbeError(f"Proxy 轉碼失敗: {proc.stderr[-400:]}")
 

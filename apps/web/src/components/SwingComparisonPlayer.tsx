@@ -2,10 +2,8 @@
 
 import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import {
-  API_BASE_URL,
   apiFetch,
   formatMsToTimestamp,
-  getAuthToken,
   SwingSegmentItem,
 } from "@/lib/api";
 import {
@@ -19,139 +17,13 @@ import {
   SyncAnchor,
   SyncMode,
 } from "@/lib/syncEngine";
+import ReferenceImportDialog from "@/components/ReferenceImportDialog";
 import { CleanMotionOverlay } from "@/components/CleanMotionOverlay";
 
-export interface ReferenceSwingData {
-  id: string;
-  club_type: string;
-  handedness: string;
-  camera_angle: string;
-  shot_type: string;
-  title: string;
-  reference_author: string;
-  source_url: string;
-  content_license: string;
-  storage_key: string;
-  thumbnail_url: string | null;
-  verified_club: boolean;
-  verified_camera_angle: boolean;
-  analysis_status: string;
-  reference_category: "professional_standard" | "community_reference" | "test_fixture";
-  is_verified_standard: boolean;
-  verification_notes: string;
-  source_type: string;
-  fps: number;
-  duration_ms: number;
-  sha256: string;
-  event_timestamps: Record<string, number>;
-  pose_artifact: Record<string, any>;
-  calibration_params: FramingCalibration & {
-    torso_length?: number;
-    is_slow_motion?: boolean;
-    source_start_ms?: number;
-    source_end_ms?: number;
-    source_sha256?: string;
-  };
-  is_default: boolean;
-  notes: string;
-  stream_url: string;
-  media_processed?: boolean;
-  pose_analyzed?: boolean;
-  is_valid_clip?: boolean;
-  events_reliable?: boolean;
-  supports_realtime_sync?: boolean;
-  supports_phase_sync?: boolean;
-}
-
-export interface ClubCatalogItem {
-  club_type: string;
-  status: "available" | "missing_reference";
-  reference_count: number;
-  default_reference?: ReferenceSwingData | null;
-}
-
-export interface PostureMetricItem {
-  id: string;
-  phase: string;
-  phase_zh?: string;
-  phase_label?: string;
-  metric_name?: string;
-  name?: string;
-  user_value: number | null;
-  user_value_display?: string;
-  ref_value: number | null;
-  ref_value_display?: string;
-  delta?: number | null;
-  delta_display?: string;
-  diff?: number | null;
-  unit: string;
-  general_benchmark_range?: string;
-  description?: string;
-  evaluation_text?: string;
-  confidence?: number;
-  reliability?: "high" | "medium" | "low" | "unreliable";
-  is_reliable?: boolean;
-  is_comparable?: boolean;
-  target_jump_ms?: number;
-  target_ms?: number;
-  status: "optimal" | "moderate_diff" | "significant_diff" | "insufficient_evidence" | "not_comparable" | "good" | "warning" | "needs_work" | "unknown";
-}
-
-export interface PriorityFixItem {
-  phase?: string;
-  metric_name?: string;
-  focus_area?: string;
-  diff_str?: string;
-  delta?: string;
-  reliability?: string;
-  confidence?: number;
-  advice?: string;
-  summary?: string;
-  drill_name?: string;
-  drill_steps?: string[];
-  drill?: {
-    name: string;
-    preparation: string;
-    execution: string;
-    checkpoint: string;
-  };
-  retest_target?: string;
-  target?: string;
-}
-
-export interface QuantitativePostureReport {
-  user_swing_id?: string;
-  swing_id?: string;
-  ref_swing_id?: string | null;
-  ref_id?: string;
-  ref_title?: string;
-  club_type: string;
-  overall_status?: string;
-  is_offline_mode: boolean;
-  overall_reliability: string;
-  metrics: PostureMetricItem[];
-  priority_fix?: PriorityFixItem;
-  priority_fix_summary?: string | null;
-  actionable_drill?: any;
-  retest_metric_target?: string | null;
-  camera_compatibility?: {
-    user_camera?: string;
-    ref_camera?: string;
-    is_compatible?: boolean;
-    reason?: string;
-  };
-  geometry_calibration?: {
-    is_aspect_corrected?: boolean;
-    user_resolution?: string;
-    user_aspect_ratio?: number;
-    ref_resolution?: string;
-    ref_aspect_ratio?: number;
-    coordinate_system?: string;
-    disclaimer?: string;
-  };
-  disclaimer: string;
-  truthfulness_notice?: string;
-}
+import type { ClubCatalogItem, QuantitativePostureReport, ReferenceSwingData } from "@/lib/swing-comparison-types";
+export type {
+  ClubCatalogItem, PostureMetricItem, PriorityFixItem, QuantitativePostureReport, ReferenceSwingData,
+} from "@/lib/swing-comparison-types";
 
 interface SwingComparisonPlayerProps {
   userSwing: SwingSegmentItem;
@@ -233,15 +105,14 @@ export function SwingComparisonPlayer({
 
   // 8. 手動匯入 / 上傳 Modal 狀態
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
-  const [importMode, setImportMode] = useState<"path" | "file">("file");
-  const [importFilePath, setImportFilePath] = useState<string>("");
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [importTitle, setImportTitle] = useState<string>("");
-  const [importAuthor, setImportAuthor] = useState<string>("社群使用者");
-  const [importLicense, setImportLicense] = useState<string>("個人學習參考");
-  const [importSourceUrl, setImportSourceUrl] = useState<string>("");
-  const [importing, setImporting] = useState<boolean>(false);
-  const [importError, setImportError] = useState<string | null>(null);
+  const [permissions, setPermissions] = useState({ role: "", can_import_local_reference: false });
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch<{ user: typeof permissions }>("/api/auth/me", { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setPermissions(result.user); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   // 載入 17 種球桿目錄與當前球桿示範影片
   const fetchCatalog = useCallback(async () => {
@@ -867,79 +738,8 @@ export function SwingComparisonPlayer({
   }, [isPlaying, isLooping, userTimeline, refSwing, computeExpectedRefMs, controlMode, playbackSpeed]);
 
   // 手動匯入 / 上傳示範影片表單送出
-  const handleImportSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setImporting(true);
-    setImportError(null);
-
-    try {
-      if (importMode === "file" && uploadFile) {
-        const formData = new FormData();
-        formData.append("file", uploadFile);
-        formData.append("club_type", selectedClub);
-        formData.append("handedness", "right");
-        formData.append("camera_angle", "DTL");
-        formData.append("title", importTitle || `標準 ${selectedClub} 示範揮桿`);
-        formData.append("reference_author", importAuthor);
-        formData.append("content_license", importLicense);
-        formData.append("source_url", importSourceUrl);
-        formData.append("is_default", "true");
-
-        const token = getAuthToken();
-        const res = await fetch(`${API_BASE_URL}/api/reference-swings/upload`, {
-          method: "POST",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          body: formData,
-        });
-
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.detail || `上傳失敗 (${res.status})`);
-        }
-      } else {
-        if (!importFilePath) throw new Error("請輸入合法的本機影片檔案路徑");
-        await apiFetch("/api/reference-swings/import-local", {
-          method: "POST",
-          body: JSON.stringify({
-            file_path: importFilePath,
-            club_type: selectedClub,
-            handedness: "right",
-            camera_angle: "DTL",
-            shot_type: "full_swing",
-            title: importTitle || `標準 ${selectedClub} 示範揮桿`,
-            reference_author: importAuthor,
-            content_license: importLicense,
-            source_url: importSourceUrl,
-            is_default: true,
-          }),
-        });
-      }
-
-      setShowImportModal(false);
-      setUploadFile(null);
-      setImportFilePath("");
-      await fetchCatalog();
-    } catch (err: any) {
-      setImportError(err.message || "匯入示範影片失敗");
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const userVideoSrc = useMemo(() => {
-    const token = getAuthToken() || "";
-    return `${API_BASE_URL}/api/videos/${userSwing.video_id}/stream${
-      token ? `?token=${encodeURIComponent(token)}` : ""
-    }`;
-  }, [userSwing.video_id]);
-
-  const refVideoSrc = useMemo(() => {
-    if (!refSwing) return "";
-    const token = getAuthToken() || "";
-    return `${API_BASE_URL}${refSwing.stream_url}${
-      token ? `?token=${encodeURIComponent(token)}` : ""
-    }`;
-  }, [refSwing?.id, refSwing?.stream_url]);
+  const userVideoSrc = `/api/videos/${userSwing.video_id}/stream`;
+  const refVideoSrc = refSwing?.stream_url ?? "";
 
   // 計算當前動作階段
   const currentPhaseName = useMemo(() => {
@@ -1101,13 +901,13 @@ export function SwingComparisonPlayer({
             <div className="flex items-center gap-2 text-[11px] text-gray-400">
               <span>授權：{refSwing.content_license}</span>
               <span>FPS: {refSwing.fps}</span>
-              <button
+              {permissions.role === "admin" && <button
                 type="button"
                 onClick={() => setShowImportModal(true)}
                 className="text-cyan-400 hover:underline"
               >
                 更換示範影片
-              </button>
+              </button>}
             </div>
           </div>
 
@@ -1182,13 +982,13 @@ export function SwingComparisonPlayer({
               {selectedClub === "GW/AW" && " — GW/AW (50~52°) 示範影片待補，可手動匯入。"}
             </span>
           </div>
-          <button
+          {permissions.role === "admin" && <button
             type="button"
             onClick={() => setShowImportModal(true)}
             className="rounded-lg bg-cyan-700/80 hover:bg-cyan-600 px-3 py-1 font-semibold text-white transition text-xs"
           >
             ＋ 匯入此球桿的示範影片
-          </button>
+          </button>}
         </div>
       )}
 
@@ -2114,149 +1914,9 @@ export function SwingComparisonPlayer({
       </div>
 
       {/* 手動匯入 / 上傳示範影片 Modal */}
-      {showImportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fadeIn">
-          <div className="w-full max-w-md rounded-2xl border border-sky-800/80 bg-gradient-to-b from-[#0b1724] to-[#070e17] p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-              <h3 className="font-bold text-white text-sm">
-                匯入 {selectedClub} 示範揮桿影片
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowImportModal(false)}
-                className="text-gray-400 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* 匯入方式 Toggle */}
-            <div className="flex rounded-lg border border-gray-800 bg-black/40 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setImportMode("file")}
-                className={`flex-1 py-1 rounded text-center transition ${
-                  importMode === "file" ? "bg-cyan-600 text-white font-bold" : "text-gray-400"
-                }`}
-              >
-                選擇影片檔案直傳
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportMode("path")}
-                className={`flex-1 py-1 rounded text-center transition ${
-                  importMode === "path" ? "bg-cyan-600 text-white font-bold" : "text-gray-400"
-                }`}
-              >
-                本機安全目錄路徑
-              </button>
-            </div>
-
-            {importError && (
-              <div className="rounded-lg bg-red-950/80 border border-red-800 p-2.5 text-xs text-red-200">
-                {importError}
-              </div>
-            )}
-
-            <form onSubmit={handleImportSubmit} className="space-y-3 text-xs">
-              {importMode === "file" ? (
-                <div>
-                  <label className="block text-gray-300 mb-1">
-                    選擇影片檔案 (*.mp4 / *.mov，上限 500MB) <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="file"
-                    accept="video/mp4,video/quicktime,video/x-m4v"
-                    onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                    className="w-full rounded-lg border border-gray-700 bg-black/50 px-3 py-2 text-white file:mr-3 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-cyan-900 file:text-cyan-200 hover:file:bg-cyan-800"
-                    required
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-gray-300 mb-1">
-                    本機白名單路徑 (assets/ / storage_data/ 等) <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="assets/reference_videos/my_swing.mp4"
-                    value={importFilePath}
-                    onChange={(e) => setImportFilePath(e.target.value)}
-                    className="w-full rounded-lg border border-gray-700 bg-black/50 px-3 py-2 text-white placeholder-gray-600"
-                    required
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block text-gray-300 mb-1">
-                  示範影片標題 <span className="text-red-400">*</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder={`標準 ${selectedClub} DTL 示範揮桿`}
-                  value={importTitle}
-                  onChange={(e) => setImportTitle(e.target.value)}
-                  className="w-full rounded-lg border border-gray-700 bg-black/50 px-3 py-2 text-white"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-300 mb-1">示範選手 / 教練</label>
-                  <input
-                    type="text"
-                    value={importAuthor}
-                    onChange={(e) => setImportAuthor(e.target.value)}
-                    className="w-full rounded-lg border border-gray-700 bg-black/50 px-3 py-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-300 mb-1">授權模式說明</label>
-                  <input
-                    type="text"
-                    value={importLicense}
-                    onChange={(e) => setImportLicense(e.target.value)}
-                    className="w-full rounded-lg border border-gray-700 bg-black/50 px-3 py-2 text-white"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-gray-300 mb-1">原始出處或連結 (選填)</label>
-                <input
-                  type="text"
-                  placeholder="https://..."
-                  value={importSourceUrl}
-                  onChange={(e) => setImportSourceUrl(e.target.value)}
-                  className="w-full rounded-lg border border-gray-700 bg-black/50 px-3 py-2 text-white"
-                />
-              </div>
-
-              <div className="p-2 rounded bg-amber-950/40 border border-amber-900/40 text-[11px] text-amber-200">
-                ℹ️ 匯入後影片狀態將設為「待校準 (needs_calibration)」，未經人工校正前不會生成捏造的時間碼。
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowImportModal(false)}
-                  className="rounded-lg border border-gray-700 px-4 py-2 text-gray-300 hover:border-gray-500"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={importing}
-                  className="rounded-lg bg-emerald-600 px-5 py-2 font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  {importing ? "上傳並分析中..." : "確認匯入"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {showImportModal && permissions.role === "admin" && (
+        <ReferenceImportDialog selectedClub={selectedClub} onClose={() => setShowImportModal(false)}
+          onImported={fetchCatalog} localImportAllowed={permissions.can_import_local_reference} />
       )}
     </div>
   );

@@ -132,13 +132,15 @@ def test_security_posture_and_leaked_secret_rejection() -> None:
         s_default_pwd.validate_security_posture()
 
 
-def test_session_secret_local_persistence_and_invalidation(tmp_path) -> None:
+def test_session_secret_local_persistence_and_invalidation(tmp_path, monkeypatch) -> None:
     """驗證本機金鑰檔案 0600 持久化機制、重啟一致性、寫入失敗 fail-closed 以及舊 Token 失效。"""
     import os
     import pytest
     from apps.api.auth import decode_session_token, APIError
     from apps.api.config import resolve_session_secret
 
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    monkeypatch.delenv("GSL_SESSION_SECRET", raising=False)
     # 1. 驗證隔離目錄下生成金鑰之 0600 權限與跨呼叫一致性
     isolated_key = tmp_path / "sub" / "secret_key"
     first_secret = resolve_session_secret(key_file_path=isolated_key)

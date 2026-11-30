@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start -p 23000",
     "lint": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "contracts:generate": "openapi-typescript ../../packages/contracts/openapi.json -o ../../packages/contracts/generated.ts"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",
@@ -20,9 +21,13 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "autoprefixer": "^10.4.20",
-    "postcss": "^8.4.49",
+    "openapi-typescript": "7.13.0",
+    "postcss": "8.5.33",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
-    "vitest": "^3.0.5"
+    "vitest": "5.1.0"
+  },
+  "overrides": {
+    "postcss": "$postcss"
   }
 }
